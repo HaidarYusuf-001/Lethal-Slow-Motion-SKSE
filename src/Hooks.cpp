@@ -1,6 +1,8 @@
 #include "Hooks.h"
 
-#include <RE/A/ActorCause.h>
+#include <mutex>
+#include <unordered_set>
+#include <vector>
 
 #include "Predict.h"
 #include "Settings.h"
@@ -24,6 +26,184 @@ namespace Hooks
 
         std::unordered_map<std::uintptr_t, ProjectileScanState> projectileScans;
         Clock::time_point nextProjectileCleanup{};
+
+        std::mutex projectileScanLock;  // menjaga projectileScans + nextProjectileCleanup
+
+        bool IsPlayerResponsible(RE::Actor* a_actor, RE::PlayerCharacter* a_player, bool a_checkActorCause)
+        {
+            if (!a_actor || !a_player) {
+                return false;
+            }
+            if (a_actor == a_player) {
+                return true;
+            }
+            if (a_checkActorCause) {
+                if (auto* cause = a_actor->GetActorCause()) {
+                    const auto responsible = cause->actor.get();
+                    if (responsible && responsible.get() == a_player) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        // ---------------- Magic impact: konfirmasi kill ----------------
+        // Projectile tracking tidak melihat semua sihir (entity summon, hazard,
+        // auto-cast). ValueModifierEffect::ModifyActorValue adalah titik tempat
+        // engine benar-benar mengurangi HP oleh magic effect. Di sana kita hanya
+        // MENCATAT korban milik player; frame berikutnya, di main thread, slow-mo
+        // dimulai kalau korban itu memang mati. Tidak ada perkiraan damage.
+
+        // Efek berdurasi hanya dihitung pada awal kontak. Kill oleh tick yang
+        // lebih lambat dari ini dianggap damage-over-time.
+        constexpr float kContactWindow = 0.25f;
+
+        std::mutex pendingLock;
+        std::vector<RE::ActorHandle> pendingKills;
+
+        // Payload rune (projectile Lobber) dan cloak: bukan "serangan projectile".
+        // Diisi sekali sebelum hook dipasang, sesudahnya hanya dibaca.
+        std::unordered_set<const RE::MagicItem*> excludedMagic;
+
+        template <class TSpell>
+        void CollectExcludedMagic(RE::TESDataHandler* a_data)
+        {
+            for (auto* spell : a_data->GetFormArray<TSpell>()) {
+                if (!spell) {
+                    continue;
+                }
+                for (auto* effect : spell->effects) {
+                    auto* base = effect ? effect->baseEffect : nullptr;
+                    if (!base) {
+                        continue;
+                    }
+                    if (base->GetArchetype() == RE::EffectSetting::Archetype::kCloak && base->data.associatedForm) {
+                        if (auto* cloakSpell = base->data.associatedForm->template As<RE::SpellItem>()) {
+                            excludedMagic.insert(cloakSpell);
+                        }
+                    }
+                    auto* projectile = base->data.projectileBase;
+                    if (projectile && projectile->IsGrenade()) {
+                        auto* explosion = projectile->data.explosionType;
+                        if (explosion && explosion->formEnchanting) {
+                            excludedMagic.insert(explosion->formEnchanting);
+                        }
+                    }
+                }
+            }
+        }
+
+        bool IsKillCandidateHit(RE::ValueModifierEffect* a_effect, RE::Actor* a_target,
+            float a_value, RE::ActorValue a_actorValue)
+        {
+            const auto& cfg = Settings::current;
+            // Fungsi ini sangat sering dipanggil: pemeriksaan murah lebih dulu.
+            if (!cfg.enableMagic || a_value >= 0.0f || !a_effect || !a_target) {
+                return false;
+            }
+            const auto actorValue = a_actorValue != RE::ActorValue::kNone ? a_actorValue : a_effect->actorValue;
+            if (actorValue != RE::ActorValue::kHealth) {
+                return false;
+            }
+
+            const auto* spell = a_effect->spell;
+            const auto* effect = a_effect->effect;
+            if (!spell || !effect || !effect->baseEffect || !effect->baseEffect->IsDetrimental()) {
+                return false;
+            }
+            const auto casting = spell->GetCastingType();
+            if (casting == RE::MagicSystem::CastingType::kConcentration ||
+                casting == RE::MagicSystem::CastingType::kConstantEffect) {
+                return false;
+            }
+            if (effect->effectItem.duration > 0 && a_effect->elapsedSeconds > kContactWindow) {
+                return false;
+            }
+            if (excludedMagic.contains(spell)) {
+                return false;
+            }
+
+            auto* player = RE::PlayerCharacter::GetSingleton();
+            const auto caster = a_effect->GetCasterActor();
+            if (!IsPlayerResponsible(caster.get(), player, cfg.useActorCauseOwnership)) {
+                return false;
+            }
+            // HP > 0 sebelum hit ini: pukulan ke mayat tidak dihitung.
+            return Predict::IsCandidate(player, a_target) && Predict::Health(a_target) > 0.0f;
+        }
+
+        template <class TEffect>
+        struct EffectDamageHook
+        {
+            static void thunk(RE::ValueModifierEffect* a_this, RE::Actor* a_target,
+                float a_value, RE::ActorValue a_actorValue)
+            {
+                const bool watch = IsKillCandidateHit(a_this, a_target, a_value, a_actorValue);
+                const auto handle = watch ? a_target->GetHandle() : RE::ActorHandle{};
+                if (watch && Settings::current.debugLog) {
+                    logger::info("[MagicImpact] hit target={:08X} spell={:08X} delta={:.2f} HP={:.2f}",
+                        a_target->GetFormID(), a_this->spell->GetFormID(), a_value, Predict::Health(a_target));
+                }
+
+                func(a_this, a_target, a_value, a_actorValue);
+
+                if (watch) {
+                    const std::scoped_lock guard(pendingLock);
+                    pendingKills.push_back(handle);
+                }
+            }
+
+            static inline REL::Relocation<decltype(thunk)> func;
+
+            static void Install()
+            {
+                REL::Relocation<std::uintptr_t> vtable{ TEffect::VTABLE[0] };
+                func = vtable.write_vfunc(0x20, thunk);
+            }
+        };
+
+        // Dipanggil dari main thread (PlayerCharacter::Update).
+        void ProcessPendingKills()
+        {
+            std::vector<RE::ActorHandle> batch;
+            {
+                const std::scoped_lock guard(pendingLock);
+                batch.swap(pendingKills);
+            }
+            for (const auto& handle : batch) {
+                if (!SlowMo::CanStart()) {
+                    return;
+                }
+                const auto ptr = handle.get();
+                auto* target = ptr.get();
+                if (target && (target->IsDead() || Predict::Health(target) <= 0.0f)) {
+                    SlowMo::Start(target, 0.0f, Predict::Health(target));
+                    if (Settings::current.debugLog) {
+                        logger::info("[MagicImpact] kill terkonfirmasi target={:08X}", target->GetFormID());
+                    }
+                }
+            }
+        }
+
+        void InstallMagicImpactHooks()
+        {
+            if (auto* data = RE::TESDataHandler::GetSingleton()) {
+                CollectExcludedMagic<RE::SpellItem>(data);
+                CollectExcludedMagic<RE::ScrollItem>(data);
+            }
+
+            // Setiap subclass punya vtable sendiri, jadi dipasang satu per satu.
+            EffectDamageHook<RE::ValueModifierEffect>::Install();
+            EffectDamageHook<RE::DualValueModifierEffect>::Install();
+            EffectDamageHook<RE::PeakValueModifierEffect>::Install();
+            EffectDamageHook<RE::AbsorbEffect>::Install();
+            EffectDamageHook<RE::AccumulatingValueModifierEffect>::Install();
+            EffectDamageHook<RE::TargetValueModifierEffect>::Install();
+            EffectDamageHook<RE::ValueAndConditionsEffect>::Install();
+
+            logger::info("[MagicImpact] hook terpasang; {} spell rune/cloak dikecualikan", excludedMagic.size());
+        }
 
         float BodyRadius(RE::Actor* a_actor)
         {
@@ -140,10 +320,17 @@ namespace Hooks
             }
         }
 
+        void ForgetProjectile(std::uintptr_t a_token)
+        {
+            const std::scoped_lock guard(projectileScanLock);
+            projectileScans.erase(a_token);
+        }
+
         bool ShouldScanProjectile(RE::Projectile* a_projectile, Clock::time_point a_now)
         {
             const auto& cfg = Settings::current;
             const auto token = reinterpret_cast<std::uintptr_t>(a_projectile);
+            const std::scoped_lock guard(projectileScanLock);
             auto& scan = projectileScans[token];
             scan.lastActivity = a_now;
             if (scan.lastScan.time_since_epoch().count() != 0 &&
@@ -352,7 +539,7 @@ namespace Hooks
                     }
                 }
                 if (hitTrackedTarget) {
-                    projectileScans.erase(token);
+                    ForgetProjectile(token);
                     return;
                 }
                 // An impact recorded before this projectile triggered means we
@@ -360,7 +547,7 @@ namespace Hooks
                 // after it has already collided; an already-tracked ricochet may
                 // continue through the branch above.
                 if (!SlowMo::IsTrackingProjectile(token)) {
-                    projectileScans.erase(token);
+                    ForgetProjectile(token);
                     return;
                 }
             }
@@ -507,6 +694,7 @@ namespace Hooks
             static void thunk(RE::PlayerCharacter* a_this, float a_delta)
             {
                 func(a_this, a_delta);
+                ProcessPendingKills();
                 SlowMo::Update();
                 if (meleePending.exchange(false)) {
                     CheckMelee(a_this);
@@ -552,6 +740,7 @@ namespace Hooks
         ProjectileHook<RE::ArrowProjectile, Kind::kArrow>::Install(RE::VTABLE_ArrowProjectile[0]);
         ProjectileHook<RE::MissileProjectile, Kind::kMissile>::Install(RE::VTABLE_MissileProjectile[0]);
         ProjectileHook<RE::BeamProjectile, Kind::kBeam>::Install(RE::VTABLE_BeamProjectile[0]);
+        InstallMagicImpactHooks();
 
         logger::info("Hooks terpasang (runtime {})", REL::Module::get().version().string());
     }
@@ -559,6 +748,13 @@ namespace Hooks
     void ResetState()
     {
         meleePending = false;
-        projectileScans.clear();
+        {
+            const std::scoped_lock guard(projectileScanLock);
+            projectileScans.clear();
+        }
+        {
+            const std::scoped_lock guard(pendingLock);
+            pendingKills.clear();
+        }
     }
 }
