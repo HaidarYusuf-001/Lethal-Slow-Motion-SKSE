@@ -1,10 +1,14 @@
-# LethalSlowMo v0.3.2 (VS2026)
+# LethalSlowMo v0.5.0 (VS2026)
 
 Native SKSE plugin for Skyrim SE/AE. It predicts whether a player melee attack or player-owned arrow/magic projectile is likely to kill a hostile target, then applies cinematic global slow motion.
 
 ## What changed in this build
 
-v0.3.2 fixes the v0.3.x crash (wrong `HandleHealthDamage` vtable slot) and makes the SKSE Menu Framework page always build. See [`CHANGELOG.md`](CHANGELOG.md).
+- Melee has separate settings for first person and third person.
+- Arrows and magic missiles can start slow motion based on distance: at launch for close enemies, partway through the flight for far ones.
+- Every option in the menu has a hover tooltip.
+
+See [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Build with Visual Studio 2026
 
@@ -23,17 +27,14 @@ Always compiled in. Install the regular **SKSE Menu Framework** (3.x) mod; no SD
 
 After installing the plugin, open SKSE Menu Framework -> LethalSlowMo -> Settings. Changes apply immediately; press **Save settings** to persist them to `Data/SKSE/Plugins/LethalSlowMo.ini`.
 
-The settings of greatest interest for TDM/homing and auto-cast projectiles are:
+Hover any option to read what it does. The sections are:
 
-- `Use engine desired target`: evaluates the projectile's engine target handle early. Keep this enabled with TDM target-lock homing/predictive aim.
-- `Accept player ActorCause ownership`: also accepts a projectile if the engine's ActorCause records the player as the original responsible actor, even when a proxy is listed as the immediate shooter. This is the auto-cast compatibility path; it cannot help mods that omit both player shooter and player ActorCause metadata.
-- `Homing maximum ETA`: maximum estimated game-time flight time accepted for early trigger.
-- `Use homing-cone fallback`: for magic missiles with player ownership metadata but no `desiredTarget`, look for a plausible hostile target in the projectile's forward steering cone. Increase the acquisition angle for stronger steering, or reduce it if false triggers occur.
-- `Projectile ETA padding`: extends the calculated flight estimate to account for homing curvature and target movement.
-- `Maximum projectile slow-mo`: maximum real-time duration for a projectile-triggered slow motion. It is separate from melee and prevents very distant targets from holding slow motion excessively long.
-- `Fallback trajectory horizon`: prediction window for projectiles without an engine target handle.
-- `Require clear line of sight`: applied only to fallback straight-line prediction. It is intentionally bypassed for explicit engine targets because TDM homing can curve around obstacles; an actual impact on the predicted target still validates the target hit.
-- Separate ranged/magic safety margins and damage multipliers. The distributed defaults are slightly more permissive for ranged and magic than melee to reduce false negatives; tune them upward if false triggers occur.
+- **What can trigger slow motion**: attack kinds and the hostile-only filter.
+- **Melee - First person / Third person**: game speed, wait, linger after kill, chance, HP threshold, delay after the swing. The camera view at the moment of the swing decides which set is used.
+- **Ranged** and **Magic**: the same options plus start timing. With *Start time depends on distance* on, enemies within *Start instantly within* get slow motion at launch; farther enemies get it once the projectile has covered the chosen percentage of the distance.
+- **General**, **Kill prediction accuracy**, **Advanced: projectile tracking**.
+
+INI files from older versions still load: `fMelee...` keys apply to both camera views, and unprefixed keys such as `fChance` apply to every profile.
 
 ## Compatibility notes
 
@@ -52,6 +53,6 @@ Damage prediction is still an estimate. The engine applies some weapon perks, sn
 
 With `bDebugLog=1`, check `LethalSlowMo.log` (in `Documents/My Games/Skyrim Special Edition/SKSE/`):
 
-- `[MagicImpact] hook terpasang`: hooks installed.
+- `[MagicImpact] hooks installed`: hooks installed.
 - `[MagicImpact] hit`: a player-owned magic hit on a valid target was recorded.
-- `[MagicImpact] kill terkonfirmasi`: that victim died and slow motion started.
+- `[MagicImpact] kill confirmed`: that victim died and slow motion started.

@@ -16,8 +16,76 @@ namespace Settings
             return s.substr(first, last - first + 1);
         }
 
+        struct ProfileKey
+        {
+            const char* suffix;
+            float Profile::*field;
+            float low;
+            float high;
+        };
+
+        constexpr ProfileKey kProfileKeys[] = {
+            { "TimeMultiplier", &Profile::timeMultiplier, 0.05f, 1.0f },
+            { "MaxWaitSeconds", &Profile::maxWait, 0.2f, 15.0f },
+            { "TailSeconds", &Profile::tail, 0.0f, 10.0f },
+            { "Chance", &Profile::chance, 0.0f, 1.0f },
+            { "HealthThresholdPercent", &Profile::healthThreshold, 0.0f, 100.0f },
+        };
+
+        // Key forms: "fRangedChance" sets one profile, "fMeleeChance" sets both
+        // melee views (pre-0.5.0), "fChance" sets every profile (pre-0.4.0).
+        bool ApplyProfile(const std::string& key, float v)
+        {
+            if (key.size() < 2 || key[0] != 'f') {
+                return false;
+            }
+            const std::string_view name = std::string_view(key).substr(1);
+            auto& c = current;
+            for (const auto& entry : kProfileKeys) {
+                const std::string_view suffix{ entry.suffix };
+                const float value = std::clamp(v, entry.low, entry.high);
+                if (name == suffix) {
+                    c.meleeFirst.*entry.field = value;
+                    c.meleeThird.*entry.field = value;
+                    c.ranged.*entry.field = value;
+                    c.magic.*entry.field = value;
+                    return true;
+                }
+                if (!name.ends_with(suffix)) {
+                    continue;
+                }
+                const auto prefix = name.substr(0, name.size() - suffix.size());
+                if (prefix == "MeleeFirstPerson") c.meleeFirst.*entry.field = value;
+                else if (prefix == "MeleeThirdPerson") c.meleeThird.*entry.field = value;
+                else if (prefix == "Melee") c.meleeFirst.*entry.field = c.meleeThird.*entry.field = value;
+                else if (prefix == "Ranged") c.ranged.*entry.field = value;
+                else if (prefix == "Magic") c.magic.*entry.field = value;
+                else continue;
+                return true;
+            }
+            return false;
+        }
+
+        void WriteProfile(std::ofstream& a_file, const char* a_prefix, const Profile& a_profile)
+        {
+            for (const auto& entry : kProfileKeys) {
+                a_file << 'f' << a_prefix << entry.suffix << '=' << a_profile.*entry.field << '\n';
+            }
+        }
+
+        void WriteTiming(std::ofstream& a_file, const char* a_prefix, const FlightTiming& a_timing)
+        {
+            a_file << 'b' << a_prefix << "DistanceBasedStart=" << a_timing.adaptive << '\n'
+                   << 'f' << a_prefix << "InstantDistanceMeters=" << a_timing.nearDistance << '\n'
+                   << 'f' << a_prefix << "FarStartPercent=" << a_timing.farStart << '\n'
+                   << 'f' << a_prefix << "StartETASeconds=" << a_timing.startETA << '\n';
+        }
+
         void Apply(const std::string& key, float v)
         {
+            if (ApplyProfile(key, v)) {
+                return;
+            }
             auto& c = current;
             if (key == "bEnableMelee") c.enableMelee = v != 0.0f;
             else if (key == "bEnableRanged") c.enableRanged = v != 0.0f;
@@ -30,12 +98,19 @@ namespace Settings
             else if (key == "bUseActorCauseOwnership") c.useActorCauseOwnership = v != 0.0f;
             else if (key == "bUseHomingFallback") c.useHomingFallback = v != 0.0f;
             else if (key == "bRequireProjectileLOS") c.requireProjectileLOS = v != 0.0f;
-            else if (key == "fTimeMultiplier") c.timeMultiplier = std::clamp(v, 0.05f, 1.0f);
-            else if (key == "fMaxWaitSeconds") c.maxWait = std::clamp(v, 0.2f, 15.0f);
             else if (key == "fMaxProjectileSlowMoSeconds") c.maxProjectileSlowMo = std::clamp(v, 1.0f, 30.0f);
-            else if (key == "fTailSeconds") c.tail = std::clamp(v, 0.0f, 10.0f);
+            else if (key == "fMeleeStartDelaySeconds") c.meleeFirstStartDelay = c.meleeThirdStartDelay = std::clamp(v, 0.0f, 1.5f);
+            else if (key == "fMeleeFirstPersonStartDelaySeconds") c.meleeFirstStartDelay = std::clamp(v, 0.0f, 1.5f);
+            else if (key == "fMeleeThirdPersonStartDelaySeconds") c.meleeThirdStartDelay = std::clamp(v, 0.0f, 1.5f);
+            else if (key == "bRangedDistanceBasedStart") c.rangedTiming.adaptive = v != 0.0f;
+            else if (key == "fRangedInstantDistanceMeters") c.rangedTiming.nearDistance = std::clamp(v, 0.0f, 60.0f);
+            else if (key == "fRangedFarStartPercent") c.rangedTiming.farStart = std::clamp(v, 0.0f, 90.0f);
+            else if (key == "fRangedStartETASeconds") c.rangedTiming.startETA = std::clamp(v, 0.1f, 12.0f);
+            else if (key == "bMagicDistanceBasedStart") c.magicTiming.adaptive = v != 0.0f;
+            else if (key == "fMagicInstantDistanceMeters") c.magicTiming.nearDistance = std::clamp(v, 0.0f, 60.0f);
+            else if (key == "fMagicFarStartPercent") c.magicTiming.farStart = std::clamp(v, 0.0f, 90.0f);
+            else if (key == "fMagicStartETASeconds") c.magicTiming.startETA = std::clamp(v, 0.1f, 12.0f);
             else if (key == "fCooldownSeconds") c.cooldown = std::clamp(v, 0.0f, 30.0f);
-            else if (key == "fChance") c.chance = std::clamp(v, 0.0f, 1.0f);
             else if (key == "fSafetyMargin") c.safetyMargin = std::clamp(v, 0.5f, 2.5f);
             else if (key == "fRangedSafetyMargin") c.rangedSafetyMargin = std::clamp(v, 0.5f, 2.5f);
             else if (key == "fMagicSafetyMargin") c.magicSafetyMargin = std::clamp(v, 0.5f, 2.5f);
@@ -57,7 +132,7 @@ namespace Settings
         current = Data{};
         std::ifstream file{ std::string(kIniPath) };
         if (!file) {
-            logger::warn("INI tidak ditemukan, memakai nilai default");
+            logger::warn("INI not found, using default settings");
             return;
         }
 
@@ -75,7 +150,7 @@ namespace Settings
             try {
                 Apply(Trim(line.substr(0, eq)), std::stof(Trim(line.substr(eq + 1))));
             } catch (const std::exception&) {
-                logger::warn("Baris INI tidak valid: {}", line);
+                logger::warn("Invalid INI line: {}", line);
             }
         }
         logger::info("LethalSlowMo settings loaded");
@@ -87,7 +162,7 @@ namespace Settings
             std::filesystem::create_directories("Data/SKSE/Plugins");
             std::ofstream file{ std::string(kIniPath), std::ios::trunc };
             if (!file) {
-                logger::error("Gagal menulis {}", kIniPath);
+                logger::error("Could not write {}", kIniPath);
                 return false;
             }
 
@@ -101,15 +176,25 @@ namespace Settings
                  << "bEnableBeam=" << c.enableBeam << '\n'
                  << "bOnlyHostile=" << c.onlyHostile << '\n'
                  << "bDebugLog=" << c.debugLog << '\n'
-                 << "bDifficultyOnMelee=" << c.difficultyOnMelee << '\n\n';
+                 << "bDifficultyOnMelee=" << c.difficultyOnMelee << "\n\n";
 
             file << "[SlowMotion]\n"
-                 << "fTimeMultiplier=" << c.timeMultiplier << '\n'
-                 << "fMaxWaitSeconds=" << c.maxWait << '\n'
                  << "fMaxProjectileSlowMoSeconds=" << c.maxProjectileSlowMo << '\n'
-                 << "fTailSeconds=" << c.tail << '\n'
-                 << "fCooldownSeconds=" << c.cooldown << '\n'
-                 << "fChance=" << c.chance << "\n\n";
+                 << "fCooldownSeconds=" << c.cooldown << "\n\n";
+
+            file << "[MeleeFirstPerson]\n";
+            WriteProfile(file, "MeleeFirstPerson", c.meleeFirst);
+            file << "fMeleeFirstPersonStartDelaySeconds=" << c.meleeFirstStartDelay << "\n\n";
+            file << "[MeleeThirdPerson]\n";
+            WriteProfile(file, "MeleeThirdPerson", c.meleeThird);
+            file << "fMeleeThirdPersonStartDelaySeconds=" << c.meleeThirdStartDelay << "\n\n";
+            file << "[Ranged]\n";
+            WriteProfile(file, "Ranged", c.ranged);
+            WriteTiming(file, "Ranged", c.rangedTiming);
+            file << "\n[Magic]\n";
+            WriteProfile(file, "Magic", c.magic);
+            WriteTiming(file, "Magic", c.magicTiming);
+            file << '\n';
 
             file << "[Prediction]\n"
                  << "fSafetyMargin=" << c.safetyMargin << '\n'
@@ -131,13 +216,13 @@ namespace Settings
                  << "bRequireProjectileLOS=" << c.requireProjectileLOS << '\n';
 
             if (!file.good()) {
-                logger::error("Gagal menyelesaikan penulisan INI");
+                logger::error("Could not finish writing the INI");
                 return false;
             }
             logger::info("LethalSlowMo settings saved");
             return true;
         } catch (const std::exception& e) {
-            logger::error("Gagal menyimpan settings: {}", e.what());
+            logger::error("Could not save settings: {}", e.what());
             return false;
         }
     }

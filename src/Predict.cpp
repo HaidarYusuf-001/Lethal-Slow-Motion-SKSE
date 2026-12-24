@@ -23,7 +23,7 @@ namespace Predict
 			return GameSetting(names[level], 1.0f);
 		}
 
-		// Rumus armor vanilla. Perk target terhadap proyektil tidak dihitung.
+		// Vanilla armor formula. The target's anti-projectile perks are not counted.
 		float ArmorMult(RE::Actor* a_target)
 		{
 			using Slot = RE::BGSBipedObjectForm::BipedObjectSlot;
@@ -69,21 +69,32 @@ namespace Predict
 		return a_target && a_damage > 0.0f && a_damage >= Health(a_target) * margin;
 	}
 
-	float Melee(RE::PlayerCharacter* a_player, RE::Actor* a_target, RE::InventoryEntryData* a_weapon, bool a_leftHand)
+	bool BelowThreshold(RE::Actor* a_target, float a_percent)
 	{
-		// Perhitungan damage milik engine: skill, perk, power attack, armor.
+		if (!a_target || a_percent <= 0.0f) {
+			return false;
+		}
+		auto* values = a_target->AsActorValueOwner();
+		const float maximum = values->GetPermanentActorValue(RE::ActorValue::kHealth) +
+			a_target->GetActorValueModifier(RE::ACTOR_VALUE_MODIFIER::kTemporary, RE::ActorValue::kHealth);
+		const float health = Health(a_target);
+		return maximum > 0.0f && health > 0.0f && health <= maximum * a_percent / 100.0f;
+	}
+
+	float Melee(RE::PlayerCharacter* a_player, RE::Actor* a_target, RE::InventoryEntryData* a_weapon, bool a_leftHand,
+		bool& a_rolledCritical)
+	{
+		a_rolledCritical = false;
+		// The engine's own damage calculation: skill, perks, power attack, armor.
 		auto* hit = RE::HitData::Create(a_player, a_target, a_weapon, a_leftHand);
 		if (!hit) {
 			return 0.0f;
 		}
 		float damage = hit->totalDamage;
-		const bool rolledCritical = hit->flags.all(RE::HitData::Flag::kCritical);
+		a_rolledCritical = hit->flags.all(RE::HitData::Flag::kCritical);
 		std::destroy_at(hit);
 		RE::free(hit);
 
-		if (rolledCritical) {
-			return 0.0f;  // crit acak: tidak bisa "pasti", lewati
-		}
 		if (Settings::current.difficultyOnMelee) {
 			damage *= DifficultyMult(a_player);
 		}
@@ -92,7 +103,7 @@ namespace Predict
 
 	float Arrow(RE::PlayerCharacter* a_player, RE::Actor* a_target, float a_launchDamage)
 	{
-		// Konservatif: bonus sneak/crit/enchant diabaikan.
+		// Conservative: sneak/critical/enchantment bonuses are ignored.
 		return a_launchDamage * ArmorMult(a_target) * DifficultyMult(a_player);
 	}
 
@@ -125,7 +136,7 @@ namespace Predict
 				continue;
 			}
 			if (effect->effectItem.duration > 0) {
-				continue;  // damage over time tidak dihitung
+				continue;  // damage over time is not counted
 			}
 			if (!base->conditions.IsTrue(a_target, a_player) || !effect->conditions.IsTrue(a_target, a_player)) {
 				continue;

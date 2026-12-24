@@ -1,10 +1,15 @@
 #pragma once
 
+#include "Settings.h"
+
 namespace SlowMo
 {
     bool CanStart();
-    void Start(RE::Actor* a_target, float a_predicted, float a_health,
+    // false = not started (already active, or the chance roll failed).
+    bool Start(Settings::Category a_category, RE::Actor* a_target, float a_predicted, float a_health,
         std::uintptr_t a_projectileToken = 0, float a_estimatedImpactGameSeconds = 0.0f);
+    // true if this target recently failed the chance roll.
+    bool WasRejected(RE::Actor* a_target);
     bool IsTrackingProjectile(std::uintptr_t a_projectileToken);
     bool NotifyProjectileImpact(std::uintptr_t a_projectileToken, RE::Actor* a_hitActor);
     void Update();

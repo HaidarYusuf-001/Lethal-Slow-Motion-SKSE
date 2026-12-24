@@ -14,6 +14,7 @@ namespace SlowMo
             bool              killSeen{ false };
             bool              projectileImpactSeen{ false };
             float             applied{ 1.0f };
+            float             tail{ 0.8f };
             std::uintptr_t    projectileToken{ 0 };
             RE::ActorHandle   target{};
             Clock::time_point endAt{};
@@ -21,12 +22,24 @@ namespace SlowMo
         };
 
         State        state;
+        RE::ActorHandle   rejectedTarget{};
+        Clock::time_point rejectedUntil{};
         std::mutex   lock;
         std::mt19937 rng{ std::random_device{}() };
 
         Clock::duration Seconds(float a_seconds)
         {
             return std::chrono::duration_cast<Clock::duration>(std::chrono::duration<float>(a_seconds));
+        }
+
+        const char* CategoryName(Settings::Category a_category)
+        {
+            switch (a_category) {
+            case Settings::Category::kMeleeFirstPerson: return "melee-1st-person";
+            case Settings::Category::kMeleeThirdPerson: return "melee-3rd-person";
+            case Settings::Category::kRanged: return "ranged";
+            default: return "magic";
+            }
         }
 
         bool Near(float a, float b) { return std::abs(a - b) < 0.01f; }
@@ -52,7 +65,7 @@ namespace SlowMo
             state.target = {};
             state.readyAt = Clock::now() + Seconds(Settings::current.cooldown);
             if (Settings::current.debugLog) {
-                logger::info("slow-mo selesai: {}", a_reason);
+                logger::info("slow-mo ended: {}", a_reason);
             }
         }
     }
@@ -64,25 +77,39 @@ namespace SlowMo
             Near(RE::BSTimer::QGlobalTimeMultiplier(), 1.0f);
     }
 
-    void Start(RE::Actor* a_target, float a_predicted, float a_health,
+    bool WasRejected(RE::Actor* a_target)
+    {
+        const std::scoped_lock guard(lock);
+        if (!a_target || Clock::now() >= rejectedUntil) {
+            return false;
+        }
+        const auto rejected = rejectedTarget.get();
+        return rejected && rejected.get() == a_target;
+    }
+
+    bool Start(Settings::Category a_category, RE::Actor* a_target, float a_predicted, float a_health,
         std::uintptr_t a_projectileToken, float a_estimatedImpactGameSeconds)
     {
         const std::scoped_lock guard(lock);
-        const auto& cfg = Settings::current;
+        auto& cfg = Settings::current;
+        const auto& profile = cfg.For(a_category);
         if (state.active || !a_target) {
-            return;
+            return false;
         }
 
         std::uniform_real_distribution<float> roll(0.0f, 1.0f);
-        if (roll(rng) > cfg.chance) {
-            state.readyAt = Clock::now() + Seconds(1.0f);  // Avoid rolling every projectile frame.
-            return;
+        if (profile.chance < 1.0f && roll(rng) >= profile.chance) {
+            // Don't let another detection path re-roll for the same target.
+            rejectedTarget = a_target->GetHandle();
+            rejectedUntil = Clock::now() + Seconds(3.0f);
+            return false;
         }
 
         state.active = true;
         state.killSeen = false;
         state.projectileImpactSeen = false;
-        state.applied = cfg.timeMultiplier;
+        state.applied = profile.timeMultiplier;
+        state.tail = profile.tail;
         state.projectileToken = a_projectileToken;
         state.target = a_target->GetHandle();
 
@@ -91,20 +118,21 @@ namespace SlowMo
         // configurable buffer for homing curvature and moving targets.
         const float paddedGameETA = a_estimatedImpactGameSeconds * cfg.projectileETAPadding + 0.15f;
         const float estimatedRealFlight = a_projectileToken != 0 ?
-            paddedGameETA / std::max(cfg.timeMultiplier, 0.05f) + cfg.projectileImpactGrace : 0.0f;
-        const float estimatedWait = a_projectileToken != 0 ? estimatedRealFlight + 0.10f : cfg.maxWait;
+            paddedGameETA / std::max(profile.timeMultiplier, 0.05f) + cfg.projectileImpactGrace : 0.0f;
+        const float estimatedWait = a_projectileToken != 0 ? estimatedRealFlight + 0.10f : profile.maxWait;
         // Do not allow long-range homing shots to hold global slow motion indefinitely.
         // maxWait remains the minimum, while maxProjectileSlowMo is the projectile cap.
-        const float projectileCap = std::max(cfg.maxWait, cfg.maxProjectileSlowMo);
+        const float projectileCap = std::max(profile.maxWait, cfg.maxProjectileSlowMo);
         const float waitSeconds = a_projectileToken != 0 ?
-            std::clamp(estimatedWait, cfg.maxWait, projectileCap) : cfg.maxWait;
+            std::clamp(estimatedWait, profile.maxWait, projectileCap) : profile.maxWait;
         state.endAt = Clock::now() + Seconds(waitSeconds);
         SetTime(state.applied);
 
         if (cfg.debugLog) {
-            logger::info("slow-mo: target={:08X} prediksi={:.1f} HP={:.1f} ETA(game)={:.2f}s wait(real)={:.2f}s",
-                a_target->GetFormID(), a_predicted, a_health, a_estimatedImpactGameSeconds, waitSeconds);
+            logger::info("slow-mo: kind={} target={:08X} predicted={:.1f} HP={:.1f} ETA(game)={:.2f}s wait(real)={:.2f}s",
+                CategoryName(a_category), a_target->GetFormID(), a_predicted, a_health, a_estimatedImpactGameSeconds, waitSeconds);
         }
+        return true;
     }
 
     bool IsTrackingProjectile(std::uintptr_t a_projectileToken)
@@ -153,17 +181,17 @@ namespace SlowMo
             const auto target = state.target.get();
             if (!target || target->IsDead()) {
                 state.killSeen = true;
-                state.endAt = now + Seconds(Settings::current.tail);
+                state.endAt = now + Seconds(state.tail);
             }
         }
 
         if (now >= state.endAt) {
             if (state.killSeen) {
-                StopLocked("HIT, target mati");
+                StopLocked("HIT, target died");
             } else if (state.projectileImpactSeen) {
-                StopLocked("PROJECTILE IMPACT, target masih hidup");
+                StopLocked("PROJECTILE IMPACT, target still alive");
             } else {
-                StopLocked("MISS/TIMEOUT, target masih hidup");
+                StopLocked("MISS/TIMEOUT, target still alive");
             }
         }
     }
@@ -173,5 +201,7 @@ namespace SlowMo
         const std::scoped_lock guard(lock);
         StopLocked("load/new game");
         state.readyAt = {};
+        rejectedTarget = {};
+        rejectedUntil = {};
     }
 }

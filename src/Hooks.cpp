@@ -22,12 +22,13 @@ namespace Hooks
         {
             Clock::time_point lastActivity{};
             Clock::time_point lastScan{};
+            bool              rejected{ false };  // failed the chance roll
         };
 
         std::unordered_map<std::uintptr_t, ProjectileScanState> projectileScans;
         Clock::time_point nextProjectileCleanup{};
 
-        std::mutex projectileScanLock;  // menjaga projectileScans + nextProjectileCleanup
+        std::mutex projectileScanLock;  // guards projectileScans + nextProjectileCleanup
 
         bool IsPlayerResponsible(RE::Actor* a_actor, RE::PlayerCharacter* a_player, bool a_checkActorCause)
         {
@@ -48,22 +49,22 @@ namespace Hooks
             return false;
         }
 
-        // ---------------- Magic impact: konfirmasi kill ----------------
-        // Projectile tracking tidak melihat semua sihir (entity summon, hazard,
-        // auto-cast). ValueModifierEffect::ModifyActorValue adalah titik tempat
-        // engine benar-benar mengurangi HP oleh magic effect. Di sana kita hanya
-        // MENCATAT korban milik player; frame berikutnya, di main thread, slow-mo
-        // dimulai kalau korban itu memang mati. Tidak ada perkiraan damage.
+        // ---------------- Magic impact: kill confirmation ----------------
+        // Projectile tracking does not see all magic (summoned entities, hazards,
+        // auto-cast). ValueModifierEffect::ModifyActorValue is where the engine
+        // actually removes HP for a magic effect. There we only RECORD the
+        // player's victim; on the next frame, on the main thread, slow motion
+        // starts if that victim really died. No damage estimate is involved.
 
-        // Efek berdurasi hanya dihitung pada awal kontak. Kill oleh tick yang
-        // lebih lambat dari ini dianggap damage-over-time.
+        // Effects with a duration only count at first contact. A kill by a later
+        // tick is treated as damage over time.
         constexpr float kContactWindow = 0.25f;
 
         std::mutex pendingLock;
         std::vector<RE::ActorHandle> pendingKills;
 
-        // Payload rune (projectile Lobber) dan cloak: bukan "serangan projectile".
-        // Diisi sekali sebelum hook dipasang, sesudahnya hanya dibaca.
+        // Rune (Lobber projectile) and cloak payloads: not "projectile attacks".
+        // Filled once before the hooks are installed, read-only afterwards.
         std::unordered_set<const RE::MagicItem*> excludedMagic;
 
         template <class TSpell>
@@ -98,7 +99,7 @@ namespace Hooks
             float a_value, RE::ActorValue a_actorValue)
         {
             const auto& cfg = Settings::current;
-            // Fungsi ini sangat sering dipanggil: pemeriksaan murah lebih dulu.
+            // This runs very often: cheapest checks first.
             if (!cfg.enableMagic || a_value >= 0.0f || !a_effect || !a_target) {
                 return false;
             }
@@ -129,7 +130,7 @@ namespace Hooks
             if (!IsPlayerResponsible(caster.get(), player, cfg.useActorCauseOwnership)) {
                 return false;
             }
-            // HP > 0 sebelum hit ini: pukulan ke mayat tidak dihitung.
+            // HP > 0 before this hit: hits on corpses do not count.
             return Predict::IsCandidate(player, a_target) && Predict::Health(a_target) > 0.0f;
         }
 
@@ -163,7 +164,7 @@ namespace Hooks
             }
         };
 
-        // Dipanggil dari main thread (PlayerCharacter::Update).
+        // Called from the main thread (PlayerCharacter::Update).
         void ProcessPendingKills()
         {
             std::vector<RE::ActorHandle> batch;
@@ -178,9 +179,10 @@ namespace Hooks
                 const auto ptr = handle.get();
                 auto* target = ptr.get();
                 if (target && (target->IsDead() || Predict::Health(target) <= 0.0f)) {
-                    SlowMo::Start(target, 0.0f, Predict::Health(target));
-                    if (Settings::current.debugLog) {
-                        logger::info("[MagicImpact] kill terkonfirmasi target={:08X}", target->GetFormID());
+                    if (!SlowMo::WasRejected(target) &&
+                        SlowMo::Start(Settings::Category::kMagic, target, 0.0f, Predict::Health(target)) &&
+                        Settings::current.debugLog) {
+                        logger::info("[MagicImpact] kill confirmed target={:08X}", target->GetFormID());
                     }
                 }
             }
@@ -193,7 +195,7 @@ namespace Hooks
                 CollectExcludedMagic<RE::ScrollItem>(data);
             }
 
-            // Setiap subclass punya vtable sendiri, jadi dipasang satu per satu.
+            // Each subclass has its own vtable, so hook them one by one.
             EffectDamageHook<RE::ValueModifierEffect>::Install();
             EffectDamageHook<RE::DualValueModifierEffect>::Install();
             EffectDamageHook<RE::PeakValueModifierEffect>::Install();
@@ -202,7 +204,7 @@ namespace Hooks
             EffectDamageHook<RE::TargetValueModifierEffect>::Install();
             EffectDamageHook<RE::ValueAndConditionsEffect>::Install();
 
-            logger::info("[MagicImpact] hook terpasang; {} spell rune/cloak dikecualikan", excludedMagic.size());
+            logger::info("[MagicImpact] hooks installed; {} rune/cloak spells excluded", excludedMagic.size());
         }
 
         float BodyRadius(RE::Actor* a_actor)
@@ -213,10 +215,57 @@ namespace Hooks
 
         // ---------------- Melee ----------------
 
+        // A melee trigger waiting for its start delay. Main thread only.
+        struct DelayedMelee
+        {
+            bool              pending{ false };
+            RE::ActorHandle   target{};
+            float             damage{ 0.0f };
+            float             health{ 0.0f };
+            Clock::time_point due{};
+            Settings::Category category{ Settings::Category::kMeleeThirdPerson };
+        };
+        DelayedMelee delayedMelee;
+
+        void UpdateDelayedMelee()
+        {
+            if (!delayedMelee.pending) {
+                return;
+            }
+            const auto ptr = delayedMelee.target.get();
+            auto* target = ptr.get();
+            const auto now = Clock::now();
+            if (!target || now - delayedMelee.due > std::chrono::seconds(1)) {
+                delayedMelee.pending = false;
+                return;
+            }
+            const float health = Predict::Health(target);
+            const bool dead = target->IsDead() || health <= 0.0f;
+            // Already hit but still alive: cancel.
+            if (!dead && health < delayedMelee.health - 0.5f) {
+                delayedMelee.pending = false;
+                return;
+            }
+            if (dead || now >= delayedMelee.due) {
+                delayedMelee.pending = false;
+                if (SlowMo::CanStart()) {
+                    SlowMo::Start(delayedMelee.category, target, delayedMelee.damage, health);
+                }
+            }
+        }
+
+        // First and third person have their own settings (animation lengths differ).
+        Settings::Category MeleeCategory()
+        {
+            const auto* camera = RE::PlayerCamera::GetSingleton();
+            return camera && camera->IsInFirstPerson() ?
+                Settings::Category::kMeleeFirstPerson : Settings::Category::kMeleeThirdPerson;
+        }
+
         void CheckMelee(RE::PlayerCharacter* a_player)
         {
-            const auto& cfg = Settings::current;
-            if (!cfg.enableMelee || !SlowMo::CanStart() || a_player->IsInKillMove()) {
+            auto& cfg = Settings::current;
+            if (!cfg.enableMelee || delayedMelee.pending || !SlowMo::CanStart() || a_player->IsInKillMove()) {
                 return;
             }
 
@@ -232,6 +281,10 @@ namespace Hooks
             if (weapon && (weapon->IsBow() || weapon->IsCrossbow() || weapon->IsStaff())) {
                 return;
             }
+
+            const auto category = MeleeCategory();
+            const float threshold = cfg.For(category).healthThreshold;
+            const float startDelay = cfg.MeleeStartDelay(category);
 
             const float reach = 141.0f * (weapon ? weapon->GetReach() : 1.0f) * a_player->GetScale() * cfg.meleeReachMult;
             const float facing = a_player->GetAngleZ() + attack->data.attackAngle * kDegToRad;
@@ -262,9 +315,21 @@ namespace Hooks
                     continue;
                 }
 
-                const float damage = Predict::Melee(a_player, target, entry, attack->IsLeftAttack());
-                if (Predict::IsLethal(target, damage, cfg.safetyMargin)) {
-                    SlowMo::Start(target, damage, Predict::Health(target));
+                bool critical = false;
+                const float damage = Predict::Melee(a_player, target, entry, attack->IsLeftAttack(), critical);
+                // A random critical is never "certain", so it only passes via the HP threshold.
+                const bool lethal = !critical && Predict::IsLethal(target, damage, cfg.safetyMargin);
+                if (lethal || (damage > 0.0f && Predict::BelowThreshold(target, threshold))) {
+                    if (SlowMo::WasRejected(target)) {
+                        return;
+                    }
+                    if (startDelay > 0.0f) {
+                        delayedMelee = { true, target->GetHandle(), damage, Predict::Health(target),
+                            Clock::now() + std::chrono::duration_cast<Clock::duration>(
+                                std::chrono::duration<float>(startDelay)), category };
+                    } else {
+                        SlowMo::Start(category, target, damage, Predict::Health(target));
+                    }
                     return;
                 }
             }
@@ -320,6 +385,12 @@ namespace Hooks
             }
         }
 
+        void RejectProjectile(std::uintptr_t a_token)
+        {
+            const std::scoped_lock guard(projectileScanLock);
+            projectileScans[a_token].rejected = true;
+        }
+
         void ForgetProjectile(std::uintptr_t a_token)
         {
             const std::scoped_lock guard(projectileScanLock);
@@ -333,6 +404,9 @@ namespace Hooks
             const std::scoped_lock guard(projectileScanLock);
             auto& scan = projectileScans[token];
             scan.lastActivity = a_now;
+            if (scan.rejected) {
+                return false;
+            }
             if (scan.lastScan.time_since_epoch().count() != 0 &&
                 a_now - scan.lastScan < std::chrono::duration<float>(cfg.projectileScanInterval)) {
                 CleanupProjectileScans(a_now);
@@ -627,7 +701,17 @@ namespace Hooks
                 return;
             }
 
-            if (!Predict::IsCandidate(player, target) || target->IsBlocking()) {
+            if (!Predict::IsCandidate(player, target) || target->IsBlocking() || SlowMo::WasRejected(target)) {
+                return;
+            }
+
+            // Too early: scan again later. Beams are instant, so they are never held back.
+            const auto& timing = a_kind == Kind::kArrow ? cfg.rangedTiming : cfg.magicTiming;
+            auto aimPoint = target->GetPosition();
+            aimPoint.z += target->GetHeight() * 0.5f;
+            const float remaining = (aimPoint - a_projectile->GetPosition()).Length();
+            const float travelled = data.distanceMoved;
+            if (a_kind != Kind::kBeam && !timing.Allows(travelled, remaining, estimatedETA)) {
                 return;
             }
 
@@ -644,6 +728,8 @@ namespace Hooks
 
             float damage = 0.0f;
             float margin = 1.0f;
+            const auto category = a_kind == Kind::kArrow ? Settings::Category::kRanged : Settings::Category::kMagic;
+            const float threshold = a_kind == Kind::kArrow ? cfg.ranged.healthThreshold : cfg.magic.healthThreshold;
             if (a_kind == Kind::kArrow) {
                 damage = Predict::Arrow(player, target, data.weaponDamage) * cfg.rangedDamageMultiplier;
                 margin = cfg.rangedSafetyMargin;
@@ -652,16 +738,23 @@ namespace Hooks
                 margin = cfg.magicSafetyMargin;
             }
 
-            if (Predict::IsLethal(target, damage, margin)) {
+            if (Predict::IsLethal(target, damage, margin) ||
+                (damage > 0.0f && Predict::BelowThreshold(target, threshold))) {
                 // The desiredTarget path can be early, so pass the estimated flight
                 // time; SlowMo converts that game-time ETA into a real-time deadline.
-                SlowMo::Start(target, damage, Predict::Health(target), token, estimatedETA);
+                if (!SlowMo::Start(category, target, damage, Predict::Health(target), token, estimatedETA)) {
+                    if (SlowMo::WasRejected(target)) {
+                        RejectProjectile(token);
+                    }
+                    return;
+                }
                 if (cfg.debugLog) {
                     const char* targetSource = usedDesiredTarget ? "desiredTarget" :
                         (usedHomingFallback ? "homing-cone" : "linear-contact");
-                    logger::info("projectile prediction: kind={} source={} target={:08X} ETA={:.3f}s damage={:.1f}",
+                    logger::info("projectile prediction: kind={} source={} target={:08X} ETA={:.3f}s damage={:.1f} distance={:.1f}m flown={:.1f}m",
                         a_kind == Kind::kArrow ? "arrow" : (a_kind == Kind::kMissile ? "magic" : "beam"),
-                        targetSource, target->GetFormID(), estimatedETA, damage);
+                        targetSource, target->GetFormID(), estimatedETA, damage,
+                        (travelled + remaining) / Settings::kUnitsPerMeter, travelled / Settings::kUnitsPerMeter);
                 }
             }
         }
@@ -695,6 +788,7 @@ namespace Hooks
             {
                 func(a_this, a_delta);
                 ProcessPendingKills();
+                UpdateDelayedMelee();
                 SlowMo::Update();
                 if (meleePending.exchange(false)) {
                     CheckMelee(a_this);
@@ -742,12 +836,13 @@ namespace Hooks
         ProjectileHook<RE::BeamProjectile, Kind::kBeam>::Install(RE::VTABLE_BeamProjectile[0]);
         InstallMagicImpactHooks();
 
-        logger::info("Hooks terpasang (runtime {})", REL::Module::get().version().string());
+        logger::info("Hooks installed (runtime {})", REL::Module::get().version().string());
     }
 
     void ResetState()
     {
         meleePending = false;
+        delayedMelee = {};
         {
             const std::scoped_lock guard(projectileScanLock);
             projectileScans.clear();

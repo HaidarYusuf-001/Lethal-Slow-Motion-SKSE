@@ -1,13 +1,13 @@
 #pragma once
 
-// Jembatan minimal ke SKSE Menu Framework 3.x (versi biasa untuk user).
+// Minimal bridge to SKSE Menu Framework 3.x (the regular user release).
 //
-// Fungsi diambil saat game berjalan lewat GetProcAddress, sehingga build TIDAK
-// memerlukan SDK/DEV, file .lib, paket ImGui, atau environment variable apa pun.
-// Nama fungsi mengikuti header publik framework:
+// Functions are fetched at runtime with GetProcAddress, so building does NOT
+// need the SDK/DEV package, a .lib file, ImGui, or any environment variable.
+// Function names follow the framework's public header:
 // https://github.com/QTR-Modding/SKSE-Menu-Framework-3
 //
-// Jangan include <windows.h> di sini: CommonLib sudah menyediakan REX::W32.
+// Do not include <windows.h> here: CommonLib already provides REX::W32.
 
 namespace MenuAPI
 {
@@ -29,6 +29,10 @@ namespace MenuAPI
         bool (*checkbox)(const char*, bool*){ nullptr };
         bool (*sliderFloat)(const char*, float*, float, float, const char*, int){ nullptr };
         bool (*button)(const char*, const Vec2){ nullptr };
+        bool (*collapsingHeader)(const char*, int){ nullptr };
+        bool (*isItemHovered)(int){ nullptr };
+        bool (*beginTooltip)(){ nullptr };
+        void (*endTooltip)(){ nullptr };
     };
 
     inline Functions fn;
@@ -38,17 +42,17 @@ namespace MenuAPI
     {
         a_out = reinterpret_cast<T>(REX::W32::GetProcAddress(a_framework, a_name));
         if (!a_out) {
-            logger::error("SKSE Menu Framework tidak mengekspor '{}'", a_name);
+            logger::error("SKSE Menu Framework does not export '{}'", a_name);
         }
         return a_out != nullptr;
     }
 
-    // Panggil setelah semua plugin dimuat (kDataLoaded).
+    // Call after all plugins are loaded (kDataLoaded).
     inline bool Load()
     {
         const auto framework = REX::W32::GetModuleHandleW(L"SKSEMenuFramework");
         if (!framework) {
-            logger::warn("SKSEMenuFramework.dll tidak dimuat; pengaturan hanya lewat INI");
+            logger::warn("SKSEMenuFramework.dll is not loaded; settings are only available through the INI");
             return false;
         }
 
@@ -60,6 +64,10 @@ namespace MenuAPI
         ok = Resolve(framework, fn.checkbox, "igCheckbox") && ok;
         ok = Resolve(framework, fn.sliderFloat, "igSliderFloat") && ok;
         ok = Resolve(framework, fn.button, "igButton") && ok;
+        ok = Resolve(framework, fn.collapsingHeader, "igCollapsingHeader_TreeNodeFlags") && ok;
+        ok = Resolve(framework, fn.isItemHovered, "igIsItemHovered") && ok;
+        ok = Resolve(framework, fn.beginTooltip, "igBeginTooltip") && ok;
+        ok = Resolve(framework, fn.endTooltip, "igEndTooltip") && ok;
         return ok;
     }
 }

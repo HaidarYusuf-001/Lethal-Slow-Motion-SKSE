@@ -1,14 +1,14 @@
 cmake_minimum_required(VERSION 4.2)
-project(LethalSlowMo VERSION 0.3.2 LANGUAGES CXX)
+project(LethalSlowMo VERSION 0.5.0 LANGUAGES CXX)
 
-# Satu DLL untuk SE 1.5.97 + AE 1.6.x/1.7.x. VR tidak disertakan.
+# One DLL for SE 1.5.97 + AE 1.6.x/1.7.x. VR is not included.
 set(BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(ENABLE_SKYRIM_SE ON CACHE BOOL "" FORCE)
 set(ENABLE_SKYRIM_AE ON CACHE BOOL "" FORCE)
 set(ENABLE_SKYRIM_VR OFF CACHE BOOL "" FORCE)
 
 add_subdirectory(extern/CommonLibSSE-NG EXCLUDE_FROM_ALL)
-# Menyediakan fungsi add_commonlibsse_plugin()
+# Provides add_commonlibsse_plugin()
 include(extern/CommonLibSSE-NG/cmake/CommonLibSSE.cmake)
 
 add_commonlibsse_plugin(${PROJECT_NAME}
@@ -28,15 +28,15 @@ target_compile_definitions(${PROJECT_NAME} PRIVATE NOMINMAX)
 target_include_directories(${PROJECT_NAME} PRIVATE src)
 target_precompile_headers(${PROJECT_NAME} PRIVATE src/PCH.h)
 
-# Halaman SKSE Menu Framework selalu ikut dikompilasi (lihat src/MenuAPI.h).
-# Tidak perlu SDK, ImGui, atau environment variable.
+# The SKSE Menu Framework page is always compiled in (see src/MenuAPI.h).
+# No SDK, ImGui, or environment variable is needed.
 
 if(MSVC)
     target_compile_options(${PROJECT_NAME} PRIVATE /utf-8 /MP /W3)
 endif()
 
-# Opsional: set environment variable SKYRIM_MOD_DIR ke folder mod (MO2/Vortex)
-# agar DLL otomatis disalin setelah build.
+# Optional: set the SKYRIM_MOD_DIR environment variable to a mod folder (MO2/Vortex)
+# to copy the DLL there automatically after each build.
 if(DEFINED ENV{SKYRIM_MOD_DIR})
     add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E make_directory "$ENV{SKYRIM_MOD_DIR}/SKSE/Plugins"
