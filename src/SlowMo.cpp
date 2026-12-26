@@ -1,5 +1,6 @@
 #include "SlowMo.h"
 
+#include "Sequence.h"
 #include "Settings.h"
 
 namespace SlowMo
@@ -22,6 +23,9 @@ namespace SlowMo
         };
 
         State        state;
+        // Another mod may remember our slow speed and restore it after we ended.
+        float             echoValue{ 1.0f };
+        Clock::time_point echoUntil{};
         RE::ActorHandle   rejectedTarget{};
         Clock::time_point rejectedUntil{};
         std::mutex   lock;
@@ -44,6 +48,12 @@ namespace SlowMo
 
         bool Near(float a, float b) { return std::abs(a - b) < 0.01f; }
 
+        bool InSequence(RE::Actor* a_target)
+        {
+            return Settings::current.skipSequences &&
+                (Sequence::Active(RE::PlayerCharacter::GetSingleton()) || Sequence::Active(a_target));
+        }
+
         void SetTime(float a_multiplier)
         {
             if (auto* timer = RE::BSTimer::GetSingleton()) {
@@ -59,6 +69,9 @@ namespace SlowMo
             // Do not overwrite a time multiplier another plugin changed after us.
             if (Near(RE::BSTimer::QGlobalTimeMultiplier(), state.applied)) {
                 SetTime(1.0f);
+            } else if (!Near(RE::BSTimer::QGlobalTimeMultiplier(), 1.0f)) {
+                echoValue = state.applied;
+                echoUntil = Clock::now() + Seconds(5.0f);
             }
             state.active = false;
             state.projectileToken = 0;
@@ -88,12 +101,13 @@ namespace SlowMo
     }
 
     bool Start(Settings::Category a_category, RE::Actor* a_target, float a_predicted, float a_health,
-        std::uintptr_t a_projectileToken, float a_estimatedImpactGameSeconds)
+        std::uintptr_t a_projectileToken, float a_estimatedImpactGameSeconds,
+        float a_minWaitSeconds)
     {
         const std::scoped_lock guard(lock);
         auto& cfg = Settings::current;
         const auto& profile = cfg.For(a_category);
-        if (state.active || !a_target) {
+        if (state.active || !a_target || InSequence(a_target)) {
             return false;
         }
 
@@ -125,7 +139,7 @@ namespace SlowMo
         const float projectileCap = std::max(profile.maxWait, cfg.maxProjectileSlowMo);
         const float waitSeconds = a_projectileToken != 0 ?
             std::clamp(estimatedWait, profile.maxWait, projectileCap) : profile.maxWait;
-        state.endAt = Clock::now() + Seconds(waitSeconds);
+        state.endAt = Clock::now() + Seconds(std::max(waitSeconds, a_minWaitSeconds));
         SetTime(state.applied);
 
         if (cfg.debugLog) {
@@ -133,6 +147,14 @@ namespace SlowMo
                 CategoryName(a_category), a_target->GetFormID(), a_predicted, a_health, a_estimatedImpactGameSeconds, waitSeconds);
         }
         return true;
+    }
+
+    void EndSwing()
+    {
+        const std::scoped_lock guard(lock);
+        if (state.active && !state.killSeen && state.projectileToken == 0) {
+            state.endAt = std::min(state.endAt, Clock::now() + Seconds(0.25f));
+        }
     }
 
     bool IsTrackingProjectile(std::uintptr_t a_projectileToken)
@@ -172,11 +194,20 @@ namespace SlowMo
     void Update()
     {
         const std::scoped_lock guard(lock);
+        const auto now = Clock::now();
         if (!state.active) {
+            if (now < echoUntil && Near(RE::BSTimer::QGlobalTimeMultiplier(), echoValue)) {
+                SetTime(1.0f);
+                echoUntil = {};
+            }
             return;
         }
 
-        const auto now = Clock::now();
+        // A killmove or execution started: give the time back to it.
+        if (InSequence(state.target.get().get())) {
+            StopLocked("killmove/execution started");
+            return;
+        }
         if (!state.killSeen) {
             const auto target = state.target.get();
             if (!target || target->IsDead()) {
@@ -203,5 +234,6 @@ namespace SlowMo
         state.readyAt = {};
         rejectedTarget = {};
         rejectedUntil = {};
+        echoUntil = {};
     }
 }

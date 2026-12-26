@@ -6,6 +6,25 @@ This document records the changes from the initial source project, the Visual St
 
 ---
 
+# 0.7.0 — Freeflow Combat: slow motion during the swing
+
+- With Freeflow Combat, the kill is now predicted when the attack button is pressed, instead of only being confirmed at death. A slow motion whose swing ends without a kill is cut short.
+- New options: start from the attack button, and enemy search range.
+- `extras/FreeflowCombat-follow-world-speed.patch`: optional change for Freeflow Combat so its animations follow the slow motion at once.
+- Not compiled with MSVC and not tested in game by the author of this change.
+
+---
+
+# 0.6.0 — Freeflow Combat and killmove compatibility
+
+- Freeflow Combat plays its third person attacks itself, so the `weaponSwing` / `preHitFrame` events never fire and melee slow motion never triggered. For such swings, slow motion now starts when the engine reports the player's melee kill.
+- No slow motion during killmoves, executions, other paired animations or kill cameras. An active slow motion is cancelled when one starts.
+- If another mod remembers our slow speed and restores it after we ended, it is set back to normal.
+- New `[Compatibility]` options in the menu and INI.
+- Not compiled with MSVC and not tested in game by the author of this change.
+
+---
+
 # 0.5.0 — First/third person melee, distance-based start, tooltips
 
 - Melee now has two full sets of settings, **First person** and **Third person**, including the delay after the swing. The camera view at the moment of the swing picks the set. The delay range is now 0–1.5 s.

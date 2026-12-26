@@ -1,12 +1,17 @@
-# LethalSlowMo v0.5.0 (VS2026)
+# LethalSlowMo v0.7.0 (VS2026)
 
 Native SKSE plugin for Skyrim SE/AE. It predicts whether a player melee attack or player-owned arrow/magic projectile is likely to kill a hostile target, then applies cinematic global slow motion.
 
 ## What changed in this build
 
-- Melee has separate settings for first person and third person.
-- Arrows and magic missiles can start slow motion based on distance: at launch for close enemies, partway through the flight for far ones.
-- Every option in the menu has a hover tooltip.
+- Works with Freeflow Combat's third person melee: slow motion starts at the confirmed kill.
+- No slow motion during killmoves, executions, other paired animations or kill cameras.
+
+With Freeflow Combat, the kill is predicted when the attack button is pressed (third person HP threshold and start delay apply). Keyboard-rebound power attack keys set inside Freeflow Combat are not seen; those kills start at contact.
+
+Freeflow Combat's own animations only follow a changed game speed after about 0.6 s. Removing that delay needs the one-line change in `extras/FreeflowCombat-follow-world-speed.patch`, built into Freeflow Combat itself.
+
+Executions that are not two-actor (paired) animations cannot be detected.
 
 See [`CHANGELOG.md`](CHANGELOG.md).
 

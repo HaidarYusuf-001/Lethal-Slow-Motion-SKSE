@@ -1,0 +1,11 @@
+--- a/src/sovereign/SovereignCamera.cpp
++++ b/src/sovereign/SovereignCamera.cpp
+@@ -230,7 +230,7 @@
+ 				if (!was) logger::info("SovereignCamera: somebody put back our slow-mo speed {:.2f} after it had ended, world is at {:.2f} again", world, now);
+ 				SetWorldTime(now);
+ 			}
+-			if (!_beat.On()) NoteWorldTime(_beat.Base());
++			if (!_beat.On()) NoteWorldTime(now);  // follow other mods' slow motion at once
+ 			if (was) {
+ 				SovereignPoseDriver::Get().GuardPlayerVelocity(0.40f);
+ 				if (!_beat.On()) logger::info("SovereignCamera: slow-mo ended, restoring world timescale to {:.2f}", now);

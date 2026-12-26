@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "Predict.h"
+#include "Sequence.h"
 #include "Settings.h"
 #include "SlowMo.h"
 
@@ -14,6 +15,10 @@ namespace Hooks
     {
         using Clock = std::chrono::steady_clock;
         std::atomic_bool meleePending{ false };
+        // Time of the last weapon swing animation event (steady clock ticks).
+        std::atomic<Clock::rep> lastSwingEvent{ 0 };
+        // Last frame the player was in the swing attack state.
+        std::atomic<Clock::rep> lastSwingState{ 0 };
 
         constexpr float kDegToRad = 0.01745329252f;
         constexpr float kTwoPi = 6.28318530718f;
@@ -207,6 +212,48 @@ namespace Hooks
             logger::info("[MagicImpact] hooks installed; {} rune/cloak spells excluded", excludedMagic.size());
         }
 
+        // ---------------- Custom combat mods: confirmed melee kills ----------------
+        // Mods such as Freeflow Combat play attack animations themselves, so the
+        // swing events used for prediction never fire. For those swings, slow
+        // motion starts when the engine reports that the player killed someone.
+
+        std::vector<RE::ActorHandle> pendingMeleeKills;  // guarded by pendingLock
+
+        class DeathSink : public RE::BSTEventSink<RE::TESDeathEvent>
+        {
+        public:
+            RE::BSEventNotifyControl ProcessEvent(const RE::TESDeathEvent* a_event,
+                RE::BSTEventSource<RE::TESDeathEvent>*) override
+            {
+                const auto& cfg = Settings::current;
+                auto* player = RE::PlayerCharacter::GetSingleton();
+                if (!cfg.enableMelee || !cfg.customCombatSupport || !a_event || !player ||
+                    a_event->actorKiller.get() != player) {
+                    return RE::BSEventNotifyControl::kContinue;
+                }
+                auto* victim = a_event->actorDying ? a_event->actorDying->As<RE::Actor>() : nullptr;
+                if (!victim || victim == player || victim->IsPlayerTeammate() ||
+                    (cfg.onlyHostile && !victim->IsHostileToActor(player))) {
+                    return RE::BSEventNotifyControl::kContinue;
+                }
+                // Melee only, and only when the normal swing detection saw nothing.
+                const auto sinceSwing = Clock::now().time_since_epoch() - Clock::duration(lastSwingEvent.load());
+                // The death report can arrive just after the swing window closed.
+                const auto sinceState = Clock::now().time_since_epoch() - Clock::duration(lastSwingState.load());
+                const bool swinging = player->AsActorState()->GetAttackState() == RE::ATTACK_STATE_ENUM::kSwing ||
+                    sinceState < std::chrono::milliseconds(500);
+                if (!swinging || sinceSwing < std::chrono::milliseconds(1500)) {
+                    return RE::BSEventNotifyControl::kContinue;
+                }
+                if (cfg.skipSequences && (Sequence::Active(player) || Sequence::Active(victim))) {
+                    return RE::BSEventNotifyControl::kContinue;
+                }
+                const std::scoped_lock guard(pendingLock);
+                pendingMeleeKills.push_back(victim->GetHandle());
+                return RE::BSEventNotifyControl::kContinue;
+            }
+        };
+
         float BodyRadius(RE::Actor* a_actor)
         {
             const float width = a_actor->GetBoundMax().x - a_actor->GetBoundMin().x;
@@ -224,6 +271,7 @@ namespace Hooks
             float             health{ 0.0f };
             Clock::time_point due{};
             Settings::Category category{ Settings::Category::kMeleeThirdPerson };
+            float             minWait{ 0.0f };
         };
         DelayedMelee delayedMelee;
 
@@ -249,7 +297,8 @@ namespace Hooks
             if (dead || now >= delayedMelee.due) {
                 delayedMelee.pending = false;
                 if (SlowMo::CanStart()) {
-                    SlowMo::Start(delayedMelee.category, target, delayedMelee.damage, health);
+                    SlowMo::Start(delayedMelee.category, target, delayedMelee.damage, health, 0, 0.0f,
+                        delayedMelee.minWait);
                 }
             }
         }
@@ -761,6 +810,175 @@ namespace Hooks
 
         // ---------------- Hooks ----------------
 
+        // Called from the main thread (PlayerCharacter::Update).
+        void ProcessMeleeKills()
+        {
+            std::vector<RE::ActorHandle> batch;
+            {
+                const std::scoped_lock guard(pendingLock);
+                batch.swap(pendingMeleeKills);
+            }
+            for (const auto& handle : batch) {
+                const auto ptr = handle.get();
+                auto* target = ptr.get();
+                if (!target || !SlowMo::CanStart() || SlowMo::WasRejected(target)) {
+                    continue;
+                }
+                if (SlowMo::Start(MeleeCategory(), target, 0.0f, Predict::Health(target)) &&
+                    Settings::current.debugLog) {
+                    logger::info("[CustomCombat] melee kill confirmed target={:08X}", target->GetFormID());
+                }
+            }
+        }
+
+        // ---------------- Freeflow Combat: predict on the attack button ----------------
+        // Its swings raise no event until contact, so the button press is the
+        // only early sign of an attack.
+
+        bool freeflowLoaded{ false };
+        std::atomic_bool attackPressed{ false };
+        bool watchSwing{ false };  // main thread only, as are the two below
+        bool sawSwing{ false };
+        bool wasSwinging{ false };
+
+        class AttackInputSink : public RE::BSTEventSink<RE::InputEvent*>
+        {
+        public:
+            RE::BSEventNotifyControl ProcessEvent(RE::InputEvent* const* a_event,
+                RE::BSTEventSource<RE::InputEvent*>*) override
+            {
+                for (auto* event = a_event ? *a_event : nullptr; event; event = event->next) {
+                    const auto* button = event->AsButtonEvent();
+                    if (!button || !button->IsDown()) {
+                        continue;
+                    }
+                    std::string_view control{ button->QUserEvent().c_str() };
+                    if (control.empty()) {
+                        if (const auto* map = RE::ControlMap::GetSingleton()) {
+                            control = map->GetUserEventName(button->GetIDCode(), button->GetDevice());
+                        }
+                    }
+                    if (control == "Right Attack/Block") {
+                        attackPressed = true;
+                    }
+                }
+                return RE::BSEventNotifyControl::kContinue;
+            }
+        };
+
+        // True when the player is in the state where Freeflow Combat drives melee.
+        bool CanSwingFreely(RE::PlayerCharacter* a_player)
+        {
+            auto* ui = RE::UI::GetSingleton();
+            if (!ui || ui->GameIsPaused() || ui->IsApplicationMenuOpen()) {
+                return false;
+            }
+            const auto* camera = RE::PlayerCamera::GetSingleton();
+            if (!camera || camera->IsInFirstPerson() || a_player->IsSneaking() || a_player->IsOnMount() ||
+                a_player->IsInKillMove() || !a_player->AsActorState()->IsWeaponDrawn()) {
+                return false;
+            }
+            auto* right = a_player->GetEquippedObject(false);
+            if (right) {
+                const auto* weapon = right->As<RE::TESObjectWEAP>();
+                if (!weapon || weapon->IsBow() || weapon->IsCrossbow() || weapon->IsStaff()) {
+                    return false;
+                }
+            }
+            return a_player->AsActorValueOwner()->GetActorValue(RE::ActorValue::kStamina) > 0.0f;
+        }
+
+        // The enemy the swing is most likely aimed at: near the camera heading, then close.
+        RE::Actor* PressTarget(RE::PlayerCharacter* a_player, float a_range)
+        {
+            float heading = a_player->GetAngleZ();
+            if (const auto* camera = RE::PlayerCamera::GetSingleton();
+                camera && camera->currentState && camera->currentState->id == RE::CameraState::kThirdPerson) {
+                heading += static_cast<const RE::ThirdPersonState*>(camera->currentState.get())->freeRotation.x;
+            }
+
+            auto* lists = RE::ProcessLists::GetSingleton();
+            if (!lists) {
+                return nullptr;
+            }
+            const auto origin = a_player->GetPosition();
+            RE::Actor* best = nullptr;
+            float bestScore = std::numeric_limits<float>::max();
+            for (auto& handle : lists->highActorHandles) {
+                const auto ptr = handle.get();
+                auto* target = ptr.get();
+                if (!Predict::IsCandidate(a_player, target) || target->IsBlocking()) {
+                    continue;
+                }
+                const auto delta = target->GetPosition() - origin;
+                const float distance = std::hypot(delta.x, delta.y) - BodyRadius(target);
+                const float angle = std::abs(std::remainder(std::atan2(delta.x, delta.y) - heading, kTwoPi));
+                if (std::abs(delta.z) > 150.0f || distance > a_range || angle > 70.0f * kDegToRad) {
+                    continue;
+                }
+                const float score = angle + std::max(distance, 0.0f) / a_range;
+                bool unused = false;
+                if (score < bestScore && a_player->HasLineOfSight(target, unused)) {
+                    best = target;
+                    bestScore = score;
+                }
+            }
+            return best;
+        }
+
+        void CheckAttackPress(RE::PlayerCharacter* a_player)
+        {
+            auto& cfg = Settings::current;
+            if (!freeflowLoaded || !cfg.enableMelee || !cfg.customCombatSupport || !cfg.startOnAttackPress ||
+                delayedMelee.pending || !SlowMo::CanStart() || !CanSwingFreely(a_player)) {
+                return;
+            }
+            auto* target = PressTarget(a_player, cfg.pressTargetRange * Settings::kUnitsPerMeter);
+            if (!target || SlowMo::WasRejected(target)) {
+                return;
+            }
+
+            const auto category = Settings::Category::kMeleeThirdPerson;
+            const auto& profile = cfg.For(category);
+            bool critical = false;
+            const float damage = Predict::Melee(a_player, target, a_player->GetEquippedEntryData(false), false, critical);
+            const bool lethal = !critical && Predict::IsLethal(target, damage, cfg.safetyMargin);
+            if (!lethal && !(damage > 0.0f && Predict::BelowThreshold(target, profile.healthThreshold))) {
+                return;
+            }
+
+            // Contact is about half a game second away, longer in real time when slowed.
+            const float minWait = std::min(0.6f / std::max(profile.timeMultiplier, 0.05f), 3.0f);
+            const float delay = cfg.MeleeStartDelay(category);
+            if (delay > 0.0f) {
+                delayedMelee = { true, target->GetHandle(), damage, Predict::Health(target),
+                    Clock::now() + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<float>(delay)),
+                    category, minWait };
+            } else if (!SlowMo::Start(category, target, damage, Predict::Health(target), 0, 0.0f, minWait)) {
+                return;
+            }
+            watchSwing = true;
+            sawSwing = false;
+            if (cfg.debugLog) {
+                logger::info("[CustomCombat] attack press predicts a kill, target={:08X}", target->GetFormID());
+            }
+        }
+
+        // Ends a press-started slow motion once its swing is over (miss, parry, block).
+        void TrackPressSwing(RE::PlayerCharacter* a_player)
+        {
+            const bool swinging = a_player->AsActorState()->GetAttackState() == RE::ATTACK_STATE_ENUM::kSwing;
+            if (watchSwing) {
+                if (swinging && !wasSwinging) {
+                    sawSwing = true;
+                } else if (!swinging && sawSwing) {
+                    SlowMo::EndSwing();
+                    watchSwing = false;
+                }
+            }
+            wasSwinging = swinging;
+        }
+
         struct AnimEventHook
         {
             static RE::BSEventNotifyControl thunk(
@@ -774,6 +992,7 @@ namespace Hooks
                     static const RE::BSFixedString leftSwing{ "weaponLeftSwing" };
                     if (a_event->tag == preHit || a_event->tag == swing || a_event->tag == leftSwing) {
                         meleePending = true;
+                        lastSwingEvent = Clock::now().time_since_epoch().count();
                     }
                 }
                 return func(a_this, a_event, a_source);
@@ -787,9 +1006,17 @@ namespace Hooks
             static void thunk(RE::PlayerCharacter* a_this, float a_delta)
             {
                 func(a_this, a_delta);
+                if (a_this->AsActorState()->GetAttackState() == RE::ATTACK_STATE_ENUM::kSwing) {
+                    lastSwingState = Clock::now().time_since_epoch().count();
+                }
                 ProcessPendingKills();
+                ProcessMeleeKills();
                 UpdateDelayedMelee();
                 SlowMo::Update();
+                TrackPressSwing(a_this);
+                if (attackPressed.exchange(false)) {
+                    CheckAttackPress(a_this);
+                }
                 if (meleePending.exchange(false)) {
                     CheckMelee(a_this);
                 }
@@ -835,6 +1062,18 @@ namespace Hooks
         ProjectileHook<RE::MissileProjectile, Kind::kMissile>::Install(RE::VTABLE_MissileProjectile[0]);
         ProjectileHook<RE::BeamProjectile, Kind::kBeam>::Install(RE::VTABLE_BeamProjectile[0]);
         InstallMagicImpactHooks();
+        freeflowLoaded = REX::W32::GetModuleHandleW(L"FreeflowCombat") != nullptr;
+        if (freeflowLoaded) {
+            if (auto* input = RE::BSInputDeviceManager::GetSingleton()) {
+                static AttackInputSink inputSink;
+                input->AddEventSink(&inputSink);
+            }
+            logger::info("Freeflow Combat found: predicting its attacks from the attack button");
+        }
+        if (auto* events = RE::ScriptEventSourceHolder::GetSingleton()) {
+            static DeathSink deathSink;
+            events->AddEventSink<RE::TESDeathEvent>(&deathSink);
+        }
 
         logger::info("Hooks installed (runtime {})", REL::Module::get().version().string());
     }
@@ -842,6 +1081,8 @@ namespace Hooks
     void ResetState()
     {
         meleePending = false;
+        attackPressed = false;
+        watchSwing = false;
         delayedMelee = {};
         {
             const std::scoped_lock guard(projectileScanLock);
@@ -850,6 +1091,7 @@ namespace Hooks
         {
             const std::scoped_lock guard(pendingLock);
             pendingKills.clear();
+            pendingMeleeKills.clear();
         }
     }
 }

@@ -94,6 +94,10 @@ namespace Settings
             else if (key == "bOnlyHostile") c.onlyHostile = v != 0.0f;
             else if (key == "bDebugLog") c.debugLog = v != 0.0f;
             else if (key == "bDifficultyOnMelee") c.difficultyOnMelee = v != 0.0f;
+            else if (key == "bNoSlowMoDuringKillmoves") c.skipSequences = v != 0.0f;
+            else if (key == "bCustomCombatSupport") c.customCombatSupport = v != 0.0f;
+            else if (key == "bStartOnAttackPress") c.startOnAttackPress = v != 0.0f;
+            else if (key == "fAttackPressRangeMeters") c.pressTargetRange = std::clamp(v, 2.0f, 10.0f);
             else if (key == "bUseDesiredTarget") c.useDesiredTarget = v != 0.0f;
             else if (key == "bUseActorCauseOwnership") c.useActorCauseOwnership = v != 0.0f;
             else if (key == "bUseHomingFallback") c.useHomingFallback = v != 0.0f;
@@ -177,6 +181,12 @@ namespace Settings
                  << "bOnlyHostile=" << c.onlyHostile << '\n'
                  << "bDebugLog=" << c.debugLog << '\n'
                  << "bDifficultyOnMelee=" << c.difficultyOnMelee << "\n\n";
+
+            file << "[Compatibility]\n"
+                 << "bNoSlowMoDuringKillmoves=" << c.skipSequences << '\n'
+                 << "bCustomCombatSupport=" << c.customCombatSupport << '\n'
+                 << "bStartOnAttackPress=" << c.startOnAttackPress << '\n'
+                 << "fAttackPressRangeMeters=" << c.pressTargetRange << "\n\n";
 
             file << "[SlowMotion]\n"
                  << "fMaxProjectileSlowMoSeconds=" << c.maxProjectileSlowMo << '\n'

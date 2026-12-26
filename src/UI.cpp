@@ -143,6 +143,17 @@ namespace
                 "Upper limit (real seconds) for arrows and spells, so a very long shot cannot keep the game slowed for too long.");
         }
 
+        if (Header("Compatibility", "How the mod behaves together with other combat mods.", kOpenByDefault)) {
+            Checkbox("No slow motion during killmoves and executions", c.skipSequences,
+                "Never start slow motion, and return to normal speed at once, while you or your target are in a killmove, execution or other two-actor animation, or a kill camera.");
+            Checkbox("Support custom combat mods (Freeflow Combat)", c.customCombatSupport,
+                "For mods that play their own third person attacks. Their hits cannot be predicted, so slow motion starts at the moment your melee attack kills.\nLength is set by 'Keep slow motion after the kill' under Melee.");
+            Checkbox("Freeflow: slow down from the attack button", c.startOnAttackPress,
+                "Predicts the kill when you press attack, so slow motion covers the swing. The third person HP threshold and start delay apply. If off, it starts only at the kill.");
+            SliderFloat("Freeflow: enemy search range (meters)", c.pressTargetRange, 2.0f, 10.0f, "%.1f m",
+                "How far ahead to look for the enemy your swing will lunge at.");
+        }
+
         if (Header("Kill prediction accuracy", "Adjust these if slow motion triggers on hits that do not kill, or misses hits that do.")) {
             const char* margin =
                 "How much estimated damage counts as deadly, compared with the enemy's current health.\n1.00x = damage must equal their health. Higher = fewer false triggers. Lower = fewer missed kills.";

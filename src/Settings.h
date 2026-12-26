@@ -13,8 +13,8 @@ namespace Settings
     // Slow motion settings, separate for each kind of attack.
     struct Profile
     {
-        float timeMultiplier{ 0.30f };
-        float maxWait{ 1.50f };
+        float timeMultiplier{ 0.50f };
+        float maxWait{ 0.80f };
         float tail{ 0.80f };
         float chance{ 1.00f };
         float healthThreshold{ 0.0f };  // percent of maximum HP; 0 = off
@@ -54,7 +54,13 @@ namespace Settings
         bool  enableBeam{ false };
         bool  onlyHostile{ true };
         bool  debugLog{ true };
-        bool  difficultyOnMelee{ true };
+        bool  difficultyOnMelee{ false };
+
+        // Compatibility
+        bool  skipSequences{ true };        // no slow motion during killmoves / executions
+        bool  customCombatSupport{ true };  // confirm melee kills when there is no swing event
+        bool  startOnAttackPress{ true };   // Freeflow Combat: predict when the attack button is pressed
+        float pressTargetRange{ 5.5f };     // meters
 
         // Projectile prediction
         bool  useDesiredTarget{ true };
@@ -63,18 +69,19 @@ namespace Settings
         bool  requireProjectileLOS{ true };
 
         // Slow motion
-        Profile meleeFirst{};
-        Profile meleeThird{};
-        Profile ranged{};
-        Profile magic{};
-        float maxProjectileSlowMo{ 8.00f };
-        float cooldown{ 4.00f };
+        // { time multiplier, max wait, tail, chance, HP threshold % }
+        Profile meleeFirst{ 0.50f, 0.80f, 0.80f, 1.00f, 30.0f };
+        Profile meleeThird{ 0.25f, 0.80f, 0.80f, 1.00f, 30.0f };
+        Profile ranged{ 0.50f, 0.80f, 0.80f, 1.00f, 15.0f };
+        Profile magic{ 0.50f, 0.80f, 0.80f, 1.00f, 20.0f };
+        float maxProjectileSlowMo{ 12.00f };
+        float cooldown{ 0.00f };
 
         // When slow motion starts
         float meleeFirstStartDelay{ 0.0f };  // seconds after the swing animation event
-        float meleeThirdStartDelay{ 0.0f };
+        float meleeThirdStartDelay{ 0.40f };
         FlightTiming rangedTiming{};
-        FlightTiming magicTiming{};
+        FlightTiming magicTiming{ true, 10.0f, 30.0f, 12.0f };
 
         Profile& For(Category a_category)
         {
@@ -92,9 +99,9 @@ namespace Settings
         }
 
         // Lethality thresholds: melee keeps the original setting.
-        float safetyMargin{ 1.00f };
+        float safetyMargin{ 0.85f };
         float rangedSafetyMargin{ 0.95f };
-        float magicSafetyMargin{ 0.90f };
+        float magicSafetyMargin{ 0.80f };
 
         // Prediction tuning
         float projectileLeadTime{ 2.50f };
@@ -103,10 +110,10 @@ namespace Settings
         float projectileETAPadding{ 1.25f };
         float projectileScanInterval{ 0.035f };
         float projectileImpactGrace{ 0.30f };
-        float projectileHitRadiusMult{ 1.15f };
+        float projectileHitRadiusMult{ 1.25f };
         float rangedDamageMultiplier{ 1.00f };
         float magicDamageMultiplier{ 1.00f };
-        float meleeReachMult{ 1.10f };
+        float meleeReachMult{ 1.50f };
     };
 
     inline Data current;

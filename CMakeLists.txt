@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 4.2)
-project(LethalSlowMo VERSION 0.5.0 LANGUAGES CXX)
+project(LethalSlowMo VERSION 0.7.0 LANGUAGES CXX)
 
 # One DLL for SE 1.5.97 + AE 1.6.x/1.7.x. VR is not included.
 set(BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -16,6 +16,7 @@ add_commonlibsse_plugin(${PROJECT_NAME}
     SOURCES
         src/main.cpp
         src/Settings.cpp
+        src/Sequence.cpp
         src/SlowMo.cpp
         src/Predict.cpp
         src/Hooks.cpp
