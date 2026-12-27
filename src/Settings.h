@@ -61,6 +61,7 @@ namespace Settings
         bool  customCombatSupport{ true };  // confirm melee kills when there is no swing event
         bool  startOnAttackPress{ true };   // Freeflow Combat: predict when the attack button is pressed
         float pressTargetRange{ 5.5f };     // meters
+        bool  syncFreeflow{ true };         // Freeflow animations follow slow motion at once
 
         // Projectile prediction
         bool  useDesiredTarget{ true };

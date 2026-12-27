@@ -1,4 +1,4 @@
-# LethalSlowMo v0.7.0 (VS2026)
+# LethalSlowMo v0.8.0 (VS2026)
 
 Native SKSE plugin for Skyrim SE/AE. It predicts whether a player melee attack or player-owned arrow/magic projectile is likely to kill a hostile target, then applies cinematic global slow motion.
 
@@ -9,7 +9,11 @@ Native SKSE plugin for Skyrim SE/AE. It predicts whether a player melee attack o
 
 With Freeflow Combat, the kill is predicted when the attack button is pressed (third person HP threshold and start delay apply). Keyboard-rebound power attack keys set inside Freeflow Combat are not seen; those kills start at contact.
 
-Freeflow Combat's own animations only follow a changed game speed after about 0.6 s. Removing that delay needs the one-line change in `extras/FreeflowCombat-follow-world-speed.patch`, built into Freeflow Combat itself.
+Freeflow Combat's own animations normally follow a changed game speed after about 0.6 s. LethalSlowMo updates that animation speed in memory so they follow at once (`bFreeflowSyncAnimations`). This depends on Freeflow 1.0.0's memory layout; with a different version the log says the clock was not found and the delay remains.
+
+## Installing or removing mid-save
+
+Safe either way, with the game closed. The plugin has no ESP, scripts or save data; settings live in its INI.
 
 Executions that are not two-actor (paired) animations cannot be detected.
 

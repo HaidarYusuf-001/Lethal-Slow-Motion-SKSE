@@ -150,6 +150,8 @@ namespace
                 "For mods that play their own third person attacks. Their hits cannot be predicted, so slow motion starts at the moment your melee attack kills.\nLength is set by 'Keep slow motion after the kill' under Melee.");
             Checkbox("Freeflow: slow down from the attack button", c.startOnAttackPress,
                 "Predicts the kill when you press attack, so slow motion covers the swing. The third person HP threshold and start delay apply. If off, it starts only at the kill.");
+            Checkbox("Freeflow: slow its attack animations at once", c.syncFreeflow,
+                "Freeflow's own animations normally react to slow motion about 0.6 s late. This updates its animation speed in memory; no Freeflow file is changed. Turn off if you see animation glitches.");
             SliderFloat("Freeflow: enemy search range (meters)", c.pressTargetRange, 2.0f, 10.0f, "%.1f m",
                 "How far ahead to look for the enemy your swing will lunge at.");
         }

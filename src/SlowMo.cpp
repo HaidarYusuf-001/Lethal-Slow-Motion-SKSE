@@ -1,5 +1,6 @@
 #include "SlowMo.h"
 
+#include "FreeflowSync.h"
 #include "Sequence.h"
 #include "Settings.h"
 
@@ -73,6 +74,7 @@ namespace SlowMo
                 echoValue = state.applied;
                 echoUntil = Clock::now() + Seconds(5.0f);
             }
+            FreeflowSync::Release();
             state.active = false;
             state.projectileToken = 0;
             state.target = {};
@@ -140,6 +142,7 @@ namespace SlowMo
         const float waitSeconds = a_projectileToken != 0 ?
             std::clamp(estimatedWait, profile.maxWait, projectileCap) : profile.maxWait;
         state.endAt = Clock::now() + Seconds(std::max(waitSeconds, a_minWaitSeconds));
+        FreeflowSync::Apply(state.applied);
         SetTime(state.applied);
 
         if (cfg.debugLog) {
@@ -207,6 +210,10 @@ namespace SlowMo
         if (InSequence(state.target.get().get())) {
             StopLocked("killmove/execution started");
             return;
+        }
+        // Every frame, in case Freeflow read the speed before it had changed.
+        if (Near(RE::BSTimer::QGlobalTimeMultiplier(), state.applied)) {
+            FreeflowSync::Apply(state.applied);
         }
         if (!state.killSeen) {
             const auto target = state.target.get();

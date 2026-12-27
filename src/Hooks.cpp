@@ -1,4 +1,5 @@
 #include "Hooks.h"
+#include "FreeflowSync.h"
 
 #include <mutex>
 #include <unordered_set>
@@ -947,8 +948,8 @@ namespace Hooks
                 return;
             }
 
-            // Contact is about half a game second away, longer in real time when slowed.
-            const float minWait = std::min(0.6f / std::max(profile.timeMultiplier, 0.05f), 3.0f);
+            // Contact is up to about 0.8 game seconds away, longer in real time when slowed.
+            const float minWait = std::min(0.8f / std::max(profile.timeMultiplier, 0.05f), 3.5f);
             const float delay = cfg.MeleeStartDelay(category);
             if (delay > 0.0f) {
                 delayedMelee = { true, target->GetHandle(), damage, Predict::Health(target),
@@ -1013,6 +1014,7 @@ namespace Hooks
                 ProcessMeleeKills();
                 UpdateDelayedMelee();
                 SlowMo::Update();
+                FreeflowSync::Update(std::abs(RE::BSTimer::QGlobalTimeMultiplier() - 1.0f) < 0.01f, a_delta);
                 TrackPressSwing(a_this);
                 if (attackPressed.exchange(false)) {
                     CheckAttackPress(a_this);
@@ -1062,7 +1064,8 @@ namespace Hooks
         ProjectileHook<RE::MissileProjectile, Kind::kMissile>::Install(RE::VTABLE_MissileProjectile[0]);
         ProjectileHook<RE::BeamProjectile, Kind::kBeam>::Install(RE::VTABLE_BeamProjectile[0]);
         InstallMagicImpactHooks();
-        freeflowLoaded = REX::W32::GetModuleHandleW(L"FreeflowCombat") != nullptr;
+        FreeflowSync::Init(REX::W32::GetModuleHandleW(L"FreeflowCombat"));
+        freeflowLoaded = FreeflowSync::Loaded();
         if (freeflowLoaded) {
             if (auto* input = RE::BSInputDeviceManager::GetSingleton()) {
                 static AttackInputSink inputSink;

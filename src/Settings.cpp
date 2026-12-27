@@ -96,6 +96,7 @@ namespace Settings
             else if (key == "bDifficultyOnMelee") c.difficultyOnMelee = v != 0.0f;
             else if (key == "bNoSlowMoDuringKillmoves") c.skipSequences = v != 0.0f;
             else if (key == "bCustomCombatSupport") c.customCombatSupport = v != 0.0f;
+            else if (key == "bFreeflowSyncAnimations") c.syncFreeflow = v != 0.0f;
             else if (key == "bStartOnAttackPress") c.startOnAttackPress = v != 0.0f;
             else if (key == "fAttackPressRangeMeters") c.pressTargetRange = std::clamp(v, 2.0f, 10.0f);
             else if (key == "bUseDesiredTarget") c.useDesiredTarget = v != 0.0f;
@@ -186,6 +187,7 @@ namespace Settings
                  << "bNoSlowMoDuringKillmoves=" << c.skipSequences << '\n'
                  << "bCustomCombatSupport=" << c.customCombatSupport << '\n'
                  << "bStartOnAttackPress=" << c.startOnAttackPress << '\n'
+                 << "bFreeflowSyncAnimations=" << c.syncFreeflow << '\n'
                  << "fAttackPressRangeMeters=" << c.pressTargetRange << "\n\n";
 
             file << "[SlowMotion]\n"

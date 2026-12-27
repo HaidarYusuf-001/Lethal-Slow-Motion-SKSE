@@ -6,6 +6,15 @@ This document records the changes from the initial source project, the Visual St
 
 ---
 
+# 0.8.0 — Freeflow Combat animations follow at once
+
+- Freeflow Combat's animation clock ignored our slow motion for about 0.6 s, so the swing played at full speed. It is now updated in memory when slow motion starts and ends. No Freeflow file is changed; the old patch file was removed.
+- A slow motion started by the attack button waits longer, so heavy swings reach contact.
+- New option: "Freeflow: slow its attack animations at once".
+- Not compiled with MSVC and not tested in game by the author of this change.
+
+---
+
 # 0.7.0 — Freeflow Combat: slow motion during the swing
 
 - With Freeflow Combat, the kill is now predicted when the attack button is pressed, instead of only being confirmed at death. A slow motion whose swing ends without a kill is cut short.
