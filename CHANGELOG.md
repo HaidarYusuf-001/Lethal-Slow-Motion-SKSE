@@ -6,6 +6,22 @@ This document records the changes from the initial source project, the Visual St
 
 ---
 
+# 0.10.0 — Atmosphere
+
+- Optional "The world goes quiet" and "Dark edges" effects during slow motion, each with a strength slider. Off by default. Modelled on Freeflow Combat (GPL-3.0); Freeflow is not required.
+- Not compiled with MSVC and not tested in game by the author of this change.
+
+---
+
+# 0.9.0 — Delays per attack and weapon; earlier Freeflow predictions
+
+- Third person: separate delay for light, power, sprint, jump and bash, with optional overrides per weapon type and per attack event. The old single value now applies to light attacks only.
+- Freeflow: kills are predicted with Freeflow's own damage rules (read from FreeflowCombat.ini), heavy attacks use power attack damage, the prediction is repeated until contact (held and queued presses), the target follows the movement input, and no start delay is applied.
+- Default enemy search range is 6.5 m.
+- Not compiled with MSVC and not tested in game by the author of this change.
+
+---
+
 # 0.8.0 — Freeflow Combat animations follow at once
 
 - Freeflow Combat's animation clock ignored our slow motion for about 0.6 s, so the swing played at full speed. It is now updated in memory when slow motion starts and ends. No Freeflow file is changed; the old patch file was removed.

@@ -1,4 +1,6 @@
 #include "Hooks.h"
+#include "Atmosphere.h"
+#include "FreeflowRules.h"
 #include "FreeflowSync.h"
 
 #include <mutex>
@@ -312,6 +314,46 @@ namespace Hooks
                 Settings::Category::kMeleeFirstPerson : Settings::Category::kMeleeThirdPerson;
         }
 
+        Settings::WeaponKind WeaponKindOf(const RE::TESObjectWEAP* a_weapon)
+        {
+            if (!a_weapon) {
+                return Settings::kUnarmed;
+            }
+            switch (a_weapon->GetWeaponType()) {
+            case RE::WEAPON_TYPE::kOneHandDagger: return Settings::kDagger;
+            case RE::WEAPON_TYPE::kOneHandSword: return Settings::kSword;
+            case RE::WEAPON_TYPE::kOneHandAxe: return Settings::kWarAxe;
+            case RE::WEAPON_TYPE::kOneHandMace: return Settings::kMace;
+            case RE::WEAPON_TYPE::kTwoHandSword: return Settings::kGreatsword;
+            case RE::WEAPON_TYPE::kTwoHandAxe: return Settings::kBattleaxe;
+            default: return Settings::kUnarmed;
+            }
+        }
+
+        std::string EventName(const RE::BGSAttackData& a_attack)
+        {
+            std::string name = a_attack.event.c_str() ? a_attack.event.c_str() : "";
+            std::transform(name.begin(), name.end(), name.begin(),
+                [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+            return name;
+        }
+
+        Settings::AttackType AttackTypeOf(RE::PlayerCharacter* a_player, const RE::BGSAttackData& a_attack,
+            const std::string& a_event)
+        {
+            using Flag = RE::AttackData::AttackFlag;
+            if (a_attack.data.flags.any(Flag::kBashAttack)) {
+                return Settings::kBash;
+            }
+            if (a_player->IsInMidair() || a_event.find("jump") != std::string::npos) {
+                return Settings::kJump;
+            }
+            if (a_player->AsActorState()->IsSprinting() || a_event.find("sprint") != std::string::npos) {
+                return Settings::kSprint;
+            }
+            return a_attack.data.flags.any(Flag::kPowerAttack) ? Settings::kPower : Settings::kLight;
+        }
+
         void CheckMelee(RE::PlayerCharacter* a_player)
         {
             auto& cfg = Settings::current;
@@ -334,7 +376,12 @@ namespace Hooks
 
             const auto category = MeleeCategory();
             const float threshold = cfg.For(category).healthThreshold;
-            const float startDelay = cfg.MeleeStartDelay(category);
+            const auto event = EventName(*attack);
+            const auto type = AttackTypeOf(a_player, *attack, event);
+            auto* held = a_player->GetEquippedObject(false);
+            const auto kind = WeaponKindOf(weapon ? weapon : (held ? held->As<RE::TESObjectWEAP>() : nullptr));
+            const float startDelay = category == Settings::Category::kMeleeFirstPerson ?
+                cfg.meleeFirstStartDelay : cfg.ThirdPersonDelay(type, kind, event);
 
             const float reach = 141.0f * (weapon ? weapon->GetReach() : 1.0f) * a_player->GetScale() * cfg.meleeReachMult;
             const float facing = a_player->GetAngleZ() + attack->data.attackAngle * kDegToRad;
@@ -372,6 +419,10 @@ namespace Hooks
                 if (lethal || (damage > 0.0f && Predict::BelowThreshold(target, threshold))) {
                     if (SlowMo::WasRejected(target)) {
                         return;
+                    }
+                    if (cfg.debugLog) {
+                        logger::info("swing predicted deadly: attack={} weapon={} event={} delay={:.2f}s",
+                            Settings::kAttackTypeNames[type], Settings::kWeaponKindNames[kind], event, startDelay);
                     }
                     if (startDelay > 0.0f) {
                         delayedMelee = { true, target->GetHandle(), damage, Predict::Health(target),
@@ -841,6 +892,31 @@ namespace Hooks
         bool watchSwing{ false };  // main thread only, as are the two below
         bool sawSwing{ false };
         bool wasSwinging{ false };
+        std::atomic_bool attackHeld{ false };
+        std::atomic<float> attackHeldFor{ 0.0f };
+        std::atomic_bool powerPressed{ false };
+
+        // After a press the prediction is repeated until the swing connects: the
+        // button may be held into a heavy, or the press may be queued behind a swing.
+        struct PressWindow
+        {
+            bool              active{ false };
+            bool              heavy{ false };
+            Clock::time_point start{};
+            Clock::time_point next{};
+        };
+        PressWindow press;
+
+        int KeyCode(const RE::ButtonEvent& a_button)  // SKSE numbering, as in Freeflow's INI
+        {
+            const auto id = a_button.GetIDCode();
+            switch (a_button.GetDevice()) {
+            case RE::INPUT_DEVICE::kKeyboard: return id < 256 ? static_cast<int>(id) : -1;
+            case RE::INPUT_DEVICE::kMouse: return id < 10 ? static_cast<int>(id) + 256 : -1;
+            case RE::INPUT_DEVICE::kGamepad: return static_cast<int>(SKSE::InputMap::GamepadMaskToKeycode(id));
+            default: return -1;
+            }
+        }
 
         class AttackInputSink : public RE::BSTEventSink<RE::InputEvent*>
         {
@@ -850,7 +926,12 @@ namespace Hooks
             {
                 for (auto* event = a_event ? *a_event : nullptr; event; event = event->next) {
                     const auto* button = event->AsButtonEvent();
-                    if (!button || !button->IsDown()) {
+                    if (!button) {
+                        continue;
+                    }
+                    if (button->IsDown() && FreeflowRules::values.powerKey > 0 &&
+                        KeyCode(*button) == FreeflowRules::values.powerKey) {
+                        powerPressed = true;
                         continue;
                     }
                     std::string_view control{ button->QUserEvent().c_str() };
@@ -860,7 +941,11 @@ namespace Hooks
                         }
                     }
                     if (control == "Right Attack/Block") {
-                        attackPressed = true;
+                        attackHeld = button->IsPressed();
+                        attackHeldFor = button->HeldDuration();
+                        if (button->IsDown()) {
+                            attackPressed = true;
+                        }
                     }
                 }
                 return RE::BSEventNotifyControl::kContinue;
@@ -897,6 +982,13 @@ namespace Hooks
                 camera && camera->currentState && camera->currentState->id == RE::CameraState::kThirdPerson) {
                 heading += static_cast<const RE::ThirdPersonState*>(camera->currentState.get())->freeRotation.x;
             }
+            // Freeflow attacks where the movement input points, if there is any.
+            if (const auto* controls = RE::PlayerControls::GetSingleton()) {
+                const auto& move = controls->data.moveInputVec;
+                if (std::hypot(move.x, move.y) > 0.15f) {
+                    heading += std::atan2(move.x, move.y);
+                }
+            }
 
             auto* lists = RE::ProcessLists::GetSingleton();
             if (!lists) {
@@ -927,41 +1019,123 @@ namespace Hooks
             return best;
         }
 
-        void CheckAttackPress(RE::PlayerCharacter* a_player)
+        // Vanilla damage for a light or a heavy, with the attack data Freeflow will use at contact.
+        float SwingDamage(RE::PlayerCharacter* a_player, RE::Actor* a_target, bool a_heavy, bool& a_critical)
+        {
+            auto* process = a_player->GetActorRuntimeData().currentProcess;
+            auto* race = a_player->GetRace();
+            auto* map = race ? race->attackDataMap.get() : nullptr;
+            RE::NiPointer<RE::BGSAttackData> previous;
+            bool swapped = false;
+            if (process && process->high && map) {
+                const auto it = map->attackDataMap.find(RE::BSFixedString(a_heavy ? "attackPowerStartInPlace" : "attackStart"));
+                if (it != map->attackDataMap.end() && it->second) {
+                    previous = process->high->attackData;
+                    process->high->attackData = it->second;
+                    swapped = true;
+                }
+            }
+            const float damage = Predict::Melee(a_player, a_target, a_player->GetEquippedEntryData(false), false, a_critical);
+            if (swapped) {
+                process->high->attackData = previous;
+            }
+            return damage;
+        }
+
+        FreeflowRules::Target DescribeTarget(RE::Actor* a_target)
+        {
+            static auto* npcKeyword = RE::TESForm::LookupByID<RE::BGSKeyword>(0x00013794);  // ActorTypeNPC
+            FreeflowRules::Target info;
+            info.health = Predict::Health(a_target);
+            info.maxHealth = std::max(1.0f, a_target->AsActorValueOwner()->GetPermanentActorValue(RE::ActorValue::kHealth));
+            const auto* race = a_target->GetRace();
+            info.person = race && npcKeyword && race->HasKeyword(npcKeyword);
+            const auto* base = a_target->GetActorBase();
+            info.unique = base && base->IsUnique();
+            info.essential = a_target->IsEssential();
+            // Approximation of Freeflow's boss test: the dungeon "Boss" location tag.
+            if (const auto* tag = a_target->extraList.GetByType<RE::ExtraLocationRefType>(); tag && tag->locRefType) {
+                const char* id = tag->locRefType->GetFormEditorID();
+                info.boss = id && std::string_view(id).find("Boss") != std::string_view::npos;
+            }
+            return info;
+        }
+
+        // true = slow motion started for this press.
+        bool TryPress(RE::PlayerCharacter* a_player, bool a_heavy)
         {
             auto& cfg = Settings::current;
-            if (!freeflowLoaded || !cfg.enableMelee || !cfg.customCombatSupport || !cfg.startOnAttackPress ||
-                delayedMelee.pending || !SlowMo::CanStart() || !CanSwingFreely(a_player)) {
-                return;
+            if (delayedMelee.pending || !SlowMo::CanStart() || !CanSwingFreely(a_player)) {
+                return false;
             }
             auto* target = PressTarget(a_player, cfg.pressTargetRange * Settings::kUnitsPerMeter);
             if (!target || SlowMo::WasRejected(target)) {
-                return;
+                return false;
             }
 
             const auto category = Settings::Category::kMeleeThirdPerson;
             const auto& profile = cfg.For(category);
             bool critical = false;
-            const float damage = Predict::Melee(a_player, target, a_player->GetEquippedEntryData(false), false, critical);
-            const bool lethal = !critical && Predict::IsLethal(target, damage, cfg.safetyMargin);
+            float damage = SwingDamage(a_player, target, a_heavy, critical);
+            bool byRules = false;
+            if (cfg.freeflowDamageRules) {
+                damage = FreeflowRules::Scale(damage, a_heavy);
+                const auto info = DescribeTarget(target);
+                const float share = FreeflowRules::KillShare(info, a_heavy);
+                byRules = share > 0.0f && info.health <= share * info.maxHealth;
+            }
+            const bool lethal = byRules || (!critical && Predict::IsLethal(target, damage, cfg.safetyMargin));
             if (!lethal && !(damage > 0.0f && Predict::BelowThreshold(target, profile.healthThreshold))) {
-                return;
+                return false;
             }
 
             // Contact is up to about 0.8 game seconds away, longer in real time when slowed.
             const float minWait = std::min(0.8f / std::max(profile.timeMultiplier, 0.05f), 3.5f);
-            const float delay = cfg.MeleeStartDelay(category);
-            if (delay > 0.0f) {
-                delayedMelee = { true, target->GetHandle(), damage, Predict::Health(target),
-                    Clock::now() + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<float>(delay)),
-                    category, minWait };
-            } else if (!SlowMo::Start(category, target, damage, Predict::Health(target), 0, 0.0f, minWait)) {
-                return;
+            if (!SlowMo::Start(category, target, damage, Predict::Health(target), 0, 0.0f, minWait)) {
+                return false;
             }
             watchSwing = true;
             sawSwing = false;
             if (cfg.debugLog) {
-                logger::info("[CustomCombat] attack press predicts a kill, target={:08X}", target->GetFormID());
+                logger::info("[CustomCombat] attack press predicts a kill, target={:08X} heavy={} freeflowRule={}",
+                    target->GetFormID(), a_heavy, byRules);
+            }
+            return true;
+        }
+
+        // Runs every frame, before TrackPressSwing updates wasSwinging.
+        void UpdatePress(RE::PlayerCharacter* a_player)
+        {
+            const bool power = powerPressed.exchange(false);
+            const bool light = attackPressed.exchange(false);
+            const auto& cfg = Settings::current;
+            if (!freeflowLoaded || !cfg.enableMelee || !cfg.customCombatSupport || !cfg.startOnAttackPress) {
+                press.active = false;
+                return;
+            }
+            const auto now = Clock::now();
+            if (power || light) {
+                press = { true, power, now, now };
+            }
+            if (!press.active) {
+                return;
+            }
+            if (attackHeld && attackHeldFor >= FreeflowRules::values.heavyHoldSec && !press.heavy) {
+                press.heavy = true;
+                press.next = now;
+            }
+            // The next swing window opening is the one this press asked for.
+            const bool contact = !(power || light) && !wasSwinging &&
+                a_player->AsActorState()->GetAttackState() == RE::ATTACK_STATE_ENUM::kSwing;
+            if (contact || now - press.start > std::chrono::milliseconds(1200)) {
+                press.active = false;
+            }
+            if (contact || (press.active && now >= press.next)) {
+                press.next = now + std::chrono::milliseconds(50);
+                if (TryPress(a_player, press.heavy)) {
+                    press.active = false;
+                    sawSwing = contact;
+                }
             }
         }
 
@@ -978,6 +1152,20 @@ namespace Hooks
                 }
             }
             wasSwinging = swinging;
+        }
+
+        void UpdateAtmosphere()
+        {
+            static Clock::time_point last{};
+            const auto now = Clock::now();
+            const float delta = std::clamp(std::chrono::duration<float>(now - last).count(), 0.0f, 0.05f);
+            last = now;
+            // Freeflow quiets the world itself during its parry/dodge slow motion.
+            if (FreeflowSync::OwnSlowMoRunning()) {
+                Atmosphere::Release();
+            } else {
+                Atmosphere::Tick(SlowMo::IsActive(), delta);
+            }
         }
 
         struct AnimEventHook
@@ -1015,10 +1203,9 @@ namespace Hooks
                 UpdateDelayedMelee();
                 SlowMo::Update();
                 FreeflowSync::Update(std::abs(RE::BSTimer::QGlobalTimeMultiplier() - 1.0f) < 0.01f, a_delta);
+                UpdateAtmosphere();
+                UpdatePress(a_this);
                 TrackPressSwing(a_this);
-                if (attackPressed.exchange(false)) {
-                    CheckAttackPress(a_this);
-                }
                 if (meleePending.exchange(false)) {
                     CheckMelee(a_this);
                 }
@@ -1064,6 +1251,7 @@ namespace Hooks
         ProjectileHook<RE::MissileProjectile, Kind::kMissile>::Install(RE::VTABLE_MissileProjectile[0]);
         ProjectileHook<RE::BeamProjectile, Kind::kBeam>::Install(RE::VTABLE_BeamProjectile[0]);
         InstallMagicImpactHooks();
+        Atmosphere::Install();
         FreeflowSync::Init(REX::W32::GetModuleHandleW(L"FreeflowCombat"));
         freeflowLoaded = FreeflowSync::Loaded();
         if (freeflowLoaded) {
@@ -1071,6 +1259,7 @@ namespace Hooks
                 static AttackInputSink inputSink;
                 input->AddEventSink(&inputSink);
             }
+            FreeflowRules::Load();
             logger::info("Freeflow Combat found: predicting its attacks from the attack button");
         }
         if (auto* events = RE::ScriptEventSourceHolder::GetSingleton()) {
@@ -1083,6 +1272,11 @@ namespace Hooks
 
     void ResetState()
     {
+        press = {};
+        Atmosphere::Release();
+        if (freeflowLoaded) {
+            FreeflowRules::Load();  // pick up changes made in Freeflow's menu
+        }
         meleePending = false;
         attackPressed = false;
         watchSwing = false;

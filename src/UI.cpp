@@ -96,6 +96,33 @@ namespace
         }
     }
 
+    void DrawDelays(const char* a_id, Settings::SwingDelays& a_delays)
+    {
+        static const char* labels[Settings::kAttackTypes]{ "Light attack", "Power attack", "Sprint attack", "Jump attack", "Bash" };
+        for (int type = 0; type < Settings::kAttackTypes; ++type) {
+            const std::string label = std::string(labels[type]) + " delay (s)##" + a_id;
+            SliderFloat(label.c_str(), a_delays[type], 0.0f, 1.5f, "%.2fs",
+                "Waits this long after this kind of swing begins before slowing time. Raise it to slow down closer to impact. 0 = at once. Not used with Freeflow Combat.");
+        }
+    }
+
+    void DrawWeaponDelays()
+    {
+        static const char* titles[Settings::kWeaponKinds]{ "Unarmed", "Daggers", "Swords", "War axes", "Maces", "Greatswords", "Battleaxes and warhammers" };
+        for (int weapon = 0; weapon < Settings::kWeaponKinds; ++weapon) {
+            const std::string id = Settings::kWeaponKindNames[weapon];
+            auto& entry = Settings::current.weaponDelays[weapon];
+            if (!Header((std::string("Delays: ") + titles[weapon] + "##Delay").c_str(), "Optional delays for this weapon type only.")) {
+                continue;
+            }
+            Checkbox(("Use separate delays for this weapon##" + id).c_str(), entry.own,
+                "On: the sliders below replace the delays for all weapons while you hold this weapon type.");
+            if (entry.own) {
+                DrawDelays(id.c_str(), entry.delay);
+            }
+        }
+    }
+
     void __stdcall RenderSettings()
     {
         auto& c = Settings::current;
@@ -124,8 +151,9 @@ namespace
         }
         if (Header("Melee - Third person", "Used for melee attacks while the camera is in third person.")) {
             DrawProfile("Melee3rd", c.meleeThird, false);
-            SliderFloat("Delay after the swing starts (s)##Melee3rd", c.meleeThirdStartDelay, 0.0f, 1.5f, "%.2fs",
-                "Waits this long after the swing begins before slowing time. Raise it to slow down closer to the moment of impact. 0 = at once.");
+            Text("Delay after the swing starts, all weapons:");
+            DrawDelays("All", c.meleeThirdDelay);
+            DrawWeaponDelays();
         }
         if (Header("Ranged - Arrows and bolts", "Slow motion settings for bows and crossbows.")) {
             DrawProfile("Ranged", c.ranged, true);
@@ -143,15 +171,32 @@ namespace
                 "Upper limit (real seconds) for arrows and spells, so a very long shot cannot keep the game slowed for too long.");
         }
 
+        if (Header("Atmosphere", "Optional feel while slow motion is active. Works with any combat setup.", kOpenByDefault)) {
+            Checkbox("The world goes quiet", c.worldQuiet,
+                "Ambience, voices, footsteps, magic and music fade while time is slow. Weapon swings, blocks and impacts stay as loud as ever.");
+            if (c.worldQuiet) {
+                SliderFloat("How quiet", c.quietStrength, 0.0f, 1.0f, "%.2f",
+                    "How far the other sounds fade. 1.00 = silent, so only the blades are heard.");
+            }
+            Checkbox("Dark edges", c.darkEdges,
+                "The edges of the picture go dark while time is slow. Needs SKSE Menu Framework.");
+            if (c.darkEdges) {
+                SliderFloat("How dark", c.edgeStrength, 0.0f, 1.0f, "%.2f",
+                    "Darkness of the corners.");
+            }
+        }
+
         if (Header("Compatibility", "How the mod behaves together with other combat mods.", kOpenByDefault)) {
             Checkbox("No slow motion during killmoves and executions", c.skipSequences,
                 "Never start slow motion, and return to normal speed at once, while you or your target are in a killmove, execution or other two-actor animation, or a kill camera.");
             Checkbox("Support custom combat mods (Freeflow Combat)", c.customCombatSupport,
                 "For mods that play their own third person attacks. Their hits cannot be predicted, so slow motion starts at the moment your melee attack kills.\nLength is set by 'Keep slow motion after the kill' under Melee.");
             Checkbox("Freeflow: slow down from the attack button", c.startOnAttackPress,
-                "Predicts the kill when you press attack, so slow motion covers the swing. The third person HP threshold and start delay apply. If off, it starts only at the kill.");
+                "Predicts the kill when you press attack, so slow motion covers the swing. The third person HP threshold applies; swing delays do not. If off, it starts only at the kill.");
             Checkbox("Freeflow: slow its attack animations at once", c.syncFreeflow,
                 "Freeflow's own animations normally react to slow motion about 0.6 s late. This updates its animation speed in memory; no Freeflow file is changed. Turn off if you see animation glitches.");
+            Checkbox("Freeflow: predict with its damage rules", c.freeflowDamageRules,
+                "Freeflow can kill enemies that Skyrim's damage estimate would leave alive. This reads its INI and counts the same rules, so more kills are predicted on the button press.");
             SliderFloat("Freeflow: enemy search range (meters)", c.pressTargetRange, 2.0f, 10.0f, "%.1f m",
                 "How far ahead to look for the enemy your swing will lunge at.");
         }

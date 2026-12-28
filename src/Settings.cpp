@@ -81,9 +81,68 @@ namespace Settings
                    << 'f' << a_prefix << "StartETASeconds=" << a_timing.startETA << '\n';
         }
 
+        // fDelay3P_<Attack>, b/fDelay3P_<Weapon>_<Own|Attack>, fDelay3P_Event_<name>
+        bool ApplyDelay(const std::string& key, float v)
+        {
+            constexpr std::string_view kStem = "Delay3P_";
+            if (key.size() < 2 || std::string_view(key).substr(1, kStem.size()) != kStem) {
+                return false;
+            }
+            auto& c = current;
+            const std::string rest = key.substr(1 + kStem.size());
+            const float seconds = std::clamp(v, 0.0f, 1.5f);
+            if (rest.starts_with("Event_")) {
+                std::string name = rest.substr(6);
+                std::transform(name.begin(), name.end(), name.begin(),
+                    [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+                c.eventDelays[name] = seconds;
+                return true;
+            }
+            for (int type = 0; type < kAttackTypes; ++type) {
+                if (rest == kAttackTypeNames[type]) {
+                    c.meleeThirdDelay[type] = seconds;
+                    return true;
+                }
+            }
+            for (int weapon = 0; weapon < kWeaponKinds; ++weapon) {
+                const std::string prefix = std::string(kWeaponKindNames[weapon]) + '_';
+                if (!rest.starts_with(prefix)) {
+                    continue;
+                }
+                const std::string_view what = std::string_view(rest).substr(prefix.size());
+                if (what == "Own") {
+                    c.weaponDelays[weapon].own = v != 0.0f;
+                }
+                for (int type = 0; type < kAttackTypes; ++type) {
+                    if (what == kAttackTypeNames[type]) {
+                        c.weaponDelays[weapon].delay[type] = seconds;
+                    }
+                }
+            }
+            return true;
+        }
+
+        void WriteDelays(std::ofstream& a_file)
+        {
+            const auto& c = current;
+            for (int type = 0; type < kAttackTypes; ++type) {
+                a_file << "fDelay3P_" << kAttackTypeNames[type] << '=' << c.meleeThirdDelay[type] << '\n';
+            }
+            for (int weapon = 0; weapon < kWeaponKinds; ++weapon) {
+                const auto* name = kWeaponKindNames[weapon];
+                a_file << "bDelay3P_" << name << "_Own=" << c.weaponDelays[weapon].own << '\n';
+                for (int type = 0; type < kAttackTypes; ++type) {
+                    a_file << "fDelay3P_" << name << '_' << kAttackTypeNames[type] << '=' << c.weaponDelays[weapon].delay[type] << '\n';
+                }
+            }
+            for (const auto& [name, seconds] : c.eventDelays) {
+                a_file << "fDelay3P_Event_" << name << '=' << seconds << '\n';
+            }
+        }
+
         void Apply(const std::string& key, float v)
         {
-            if (ApplyProfile(key, v)) {
+            if (ApplyProfile(key, v) || ApplyDelay(key, v)) {
                 return;
             }
             auto& c = current;
@@ -97,6 +156,11 @@ namespace Settings
             else if (key == "bNoSlowMoDuringKillmoves") c.skipSequences = v != 0.0f;
             else if (key == "bCustomCombatSupport") c.customCombatSupport = v != 0.0f;
             else if (key == "bFreeflowSyncAnimations") c.syncFreeflow = v != 0.0f;
+            else if (key == "bFreeflowDamageRules") c.freeflowDamageRules = v != 0.0f;
+            else if (key == "bWorldGoesQuiet") c.worldQuiet = v != 0.0f;
+            else if (key == "fQuietStrength") c.quietStrength = std::clamp(v, 0.0f, 1.0f);
+            else if (key == "bDarkEdges") c.darkEdges = v != 0.0f;
+            else if (key == "fDarkEdgesStrength") c.edgeStrength = std::clamp(v, 0.0f, 1.0f);
             else if (key == "bStartOnAttackPress") c.startOnAttackPress = v != 0.0f;
             else if (key == "fAttackPressRangeMeters") c.pressTargetRange = std::clamp(v, 2.0f, 10.0f);
             else if (key == "bUseDesiredTarget") c.useDesiredTarget = v != 0.0f;
@@ -104,9 +168,9 @@ namespace Settings
             else if (key == "bUseHomingFallback") c.useHomingFallback = v != 0.0f;
             else if (key == "bRequireProjectileLOS") c.requireProjectileLOS = v != 0.0f;
             else if (key == "fMaxProjectileSlowMoSeconds") c.maxProjectileSlowMo = std::clamp(v, 1.0f, 30.0f);
-            else if (key == "fMeleeStartDelaySeconds") c.meleeFirstStartDelay = c.meleeThirdStartDelay = std::clamp(v, 0.0f, 1.5f);
+            else if (key == "fMeleeStartDelaySeconds") c.meleeFirstStartDelay = c.meleeThirdDelay[kLight] = std::clamp(v, 0.0f, 1.5f);
             else if (key == "fMeleeFirstPersonStartDelaySeconds") c.meleeFirstStartDelay = std::clamp(v, 0.0f, 1.5f);
-            else if (key == "fMeleeThirdPersonStartDelaySeconds") c.meleeThirdStartDelay = std::clamp(v, 0.0f, 1.5f);
+            else if (key == "fMeleeThirdPersonStartDelaySeconds") c.meleeThirdDelay[kLight] = std::clamp(v, 0.0f, 1.5f);
             else if (key == "bRangedDistanceBasedStart") c.rangedTiming.adaptive = v != 0.0f;
             else if (key == "fRangedInstantDistanceMeters") c.rangedTiming.nearDistance = std::clamp(v, 0.0f, 60.0f);
             else if (key == "fRangedFarStartPercent") c.rangedTiming.farStart = std::clamp(v, 0.0f, 90.0f);
@@ -188,7 +252,14 @@ namespace Settings
                  << "bCustomCombatSupport=" << c.customCombatSupport << '\n'
                  << "bStartOnAttackPress=" << c.startOnAttackPress << '\n'
                  << "bFreeflowSyncAnimations=" << c.syncFreeflow << '\n'
+                 << "bFreeflowDamageRules=" << c.freeflowDamageRules << '\n'
                  << "fAttackPressRangeMeters=" << c.pressTargetRange << "\n\n";
+
+            file << "[Atmosphere]\n"
+                 << "bWorldGoesQuiet=" << c.worldQuiet << '\n'
+                 << "fQuietStrength=" << c.quietStrength << '\n'
+                 << "bDarkEdges=" << c.darkEdges << '\n'
+                 << "fDarkEdgesStrength=" << c.edgeStrength << "\n\n";
 
             file << "[SlowMotion]\n"
                  << "fMaxProjectileSlowMoSeconds=" << c.maxProjectileSlowMo << '\n'
@@ -199,7 +270,8 @@ namespace Settings
             file << "fMeleeFirstPersonStartDelaySeconds=" << c.meleeFirstStartDelay << "\n\n";
             file << "[MeleeThirdPerson]\n";
             WriteProfile(file, "MeleeThirdPerson", c.meleeThird);
-            file << "fMeleeThirdPersonStartDelaySeconds=" << c.meleeThirdStartDelay << "\n\n";
+            WriteDelays(file);
+            file << '\n';
             file << "[Ranged]\n";
             WriteProfile(file, "Ranged", c.ranged);
             WriteTiming(file, "Ranged", c.rangedTiming);

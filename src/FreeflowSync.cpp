@@ -132,6 +132,15 @@ namespace FreeflowSync
         WriteBase(written);
     }
 
+    bool OwnSlowMoRunning()
+    {
+        if (!beat) {
+            return false;
+        }
+        const auto state = Read<Beat>(beat);
+        return Plausible(state) && state.on == 1;
+    }
+
     void Release()
     {
         if (!beat || written == 1.0f) {

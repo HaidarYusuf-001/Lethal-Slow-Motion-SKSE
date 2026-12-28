@@ -1,5 +1,9 @@
 #pragma once
 
+#include <array>
+#include <map>
+#include <string>
+
 namespace Settings
 {
     enum class Category
@@ -18,6 +22,20 @@ namespace Settings
         float tail{ 0.80f };
         float chance{ 1.00f };
         float healthThreshold{ 0.0f };  // percent of maximum HP; 0 = off
+    };
+
+    // Third person melee: the delay depends on the attack and the weapon.
+    enum AttackType { kLight, kPower, kSprint, kJump, kBash, kAttackTypes };
+    enum WeaponKind { kUnarmed, kDagger, kSword, kWarAxe, kMace, kGreatsword, kBattleaxe, kWeaponKinds };
+    inline constexpr const char* kAttackTypeNames[kAttackTypes]{ "Light", "Power", "Sprint", "Jump", "Bash" };
+    inline constexpr const char* kWeaponKindNames[kWeaponKinds]{ "Unarmed", "Dagger", "Sword", "WarAxe", "Mace", "Greatsword", "Battleaxe" };
+
+    using SwingDelays = std::array<float, kAttackTypes>;  // seconds
+
+    struct WeaponDelays
+    {
+        bool        own{ false };  // false: use the delays for all weapons
+        SwingDelays delay{ 0.0f, 0.40f, 0.20f, 0.0f, 0.0f };
     };
 
     // Skyrim game units per meter (approximate).
@@ -60,8 +78,15 @@ namespace Settings
         bool  skipSequences{ true };        // no slow motion during killmoves / executions
         bool  customCombatSupport{ true };  // confirm melee kills when there is no swing event
         bool  startOnAttackPress{ true };   // Freeflow Combat: predict when the attack button is pressed
-        float pressTargetRange{ 5.5f };     // meters
+        float pressTargetRange{ 6.5f };     // meters
+        bool  freeflowDamageRules{ true };  // count Freeflow's damage rules when predicting
         bool  syncFreeflow{ true };         // Freeflow animations follow slow motion at once
+
+        // Atmosphere during slow motion (both off unless chosen)
+        bool  worldQuiet{ false };
+        float quietStrength{ 0.70f };
+        bool  darkEdges{ false };
+        float edgeStrength{ 0.55f };
 
         // Projectile prediction
         bool  useDesiredTarget{ true };
@@ -80,7 +105,9 @@ namespace Settings
 
         // When slow motion starts
         float meleeFirstStartDelay{ 0.0f };  // seconds after the swing animation event
-        float meleeThirdStartDelay{ 0.40f };
+        SwingDelays meleeThirdDelay{ 0.0f, 0.40f, 0.20f, 0.0f, 0.0f };
+        std::array<WeaponDelays, kWeaponKinds> weaponDelays{};
+        std::map<std::string, float> eventDelays{};  // attack event name (lower case) -> seconds
         FlightTiming rangedTiming{};
         FlightTiming magicTiming{ true, 10.0f, 30.0f, 12.0f };
 
@@ -94,9 +121,14 @@ namespace Settings
             }
         }
 
-        float MeleeStartDelay(Category a_category) const
+        // a_event is the attack's animation event name in lower case.
+        float ThirdPersonDelay(AttackType a_type, WeaponKind a_weapon, const std::string& a_event) const
         {
-            return a_category == Category::kMeleeFirstPerson ? meleeFirstStartDelay : meleeThirdStartDelay;
+            if (const auto it = eventDelays.find(a_event); it != eventDelays.end()) {
+                return it->second;
+            }
+            const auto& weapon = weaponDelays[a_weapon];
+            return weapon.own ? weapon.delay[a_type] : meleeThirdDelay[a_type];
         }
 
         // Lethality thresholds: melee keeps the original setting.

@@ -12,4 +12,5 @@ namespace FreeflowSync
     void Update(bool a_normalSpeed, float a_delta);
     void Apply(float a_speed);  // slow motion is running at a_speed
     void Release();             // slow motion ended
+    bool OwnSlowMoRunning();    // Freeflow's parry/dodge slow motion
 }

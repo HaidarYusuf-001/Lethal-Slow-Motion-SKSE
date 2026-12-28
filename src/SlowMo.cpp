@@ -85,6 +85,12 @@ namespace SlowMo
         }
     }
 
+    bool IsActive()
+    {
+        const std::scoped_lock guard(lock);
+        return state.active;
+    }
+
     bool CanStart()
     {
         const std::scoped_lock guard(lock);
