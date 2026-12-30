@@ -6,6 +6,18 @@ This document records the changes from the initial source project, the Visual St
 
 ---
 
+# 0.12.0 — Camera hook, on-hit kills, letterbox
+
+- Cinematic camera: the old hook was never called by the game. The camera update call is now redirected, and the debug log says which shot was used or why none was.
+- A kill by an on-hit effect of a weapon or arrow now counts as melee or ranged, not magic, so the blade is no longer muffled.
+- Melee: the equipped weapons' sounds stay in focus even if a sound mod files them under a quieted category.
+- Letterbox: limited to the size of the game picture, and a new extra-height setting for the bottom bar.
+- Debug log lists the sounds heard during slow motion with their volume before and after.
+- Defaults: quiet world on, focus boost 2.0, homing guess off.
+- Type-checked against CommonLibSSE-NG headers with Clang. Not compiled with MSVC, not tested in game.
+
+---
+
 # 0.11.1 — Build fix, settings survive updates
 
 - Fixed an MSVC compile error in Focus.cpp (iterating the weather sound list through a const pointer).

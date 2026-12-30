@@ -193,6 +193,8 @@ namespace Hooks
             }
         };
 
+        Settings::Category ConfirmedCategory(RE::Actor* a_victim);
+
         // Called from the main thread (PlayerCharacter::Update).
         void ProcessPendingKills()
         {
@@ -208,10 +210,12 @@ namespace Hooks
                 const auto ptr = handle.get();
                 auto* target = ptr.get();
                 if (target && (target->IsDead() || Predict::Health(target) <= 0.0f)) {
+                    const auto category = ConfirmedCategory(target);
                     if (!SlowMo::WasRejected(target) &&
-                        SlowMo::Start(Settings::Category::kMagic, target, 0.0f, Predict::Health(target)) &&
+                        SlowMo::Start(category, target, 0.0f, Predict::Health(target)) &&
                         Settings::current.debugLog) {
-                        logger::info("[MagicImpact] kill confirmed target={:08X}", target->GetFormID());
+                        logger::info("[MagicImpact] kill confirmed target={:08X}{}", target->GetFormID(),
+                            category == Settings::Category::kMagic ? "" : " (on-hit effect of a weapon or arrow)");
                     }
                 }
             }
@@ -244,6 +248,7 @@ namespace Hooks
         std::vector<RE::ActorHandle> pendingMeleeKills;  // guarded by pendingLock
 
         std::unordered_map<RE::FormID, Clock::time_point> weaponHits;  // victim -> last hit by the player; guarded by pendingLock
+        std::unordered_map<RE::FormID, Clock::time_point> arrowHits;   // the same for bows and crossbows
 
         class HitSink : public RE::BSTEventSink<RE::TESHitEvent>
         {
@@ -252,7 +257,7 @@ namespace Hooks
                 RE::BSTEventSource<RE::TESHitEvent>*) override
             {
                 auto* player = RE::PlayerCharacter::GetSingleton();
-                if (!a_event || !player || a_event->cause.get() != player || !a_event->target || a_event->projectile != 0) {
+                if (!a_event || !player || a_event->cause.get() != player || !a_event->target) {
                     return RE::BSEventNotifyControl::kContinue;
                 }
                 // Weapons, shields and fists; not the ticks of spells or poisons.
@@ -260,21 +265,28 @@ namespace Hooks
                 if (source && !source->Is(RE::FormType::Weapon) && !source->Is(RE::FormType::Armor)) {
                     return RE::BSEventNotifyControl::kContinue;
                 }
-                const std::scoped_lock guard(pendingLock);
-                if (weaponHits.size() > 256) {
-                    weaponHits.clear();
+                const bool arrow = a_event->projectile != 0;
+                if (arrow && !source) {
+                    return RE::BSEventNotifyControl::kContinue;
                 }
-                weaponHits[a_event->target->GetFormID()] = Clock::now();
+                const std::scoped_lock guard(pendingLock);
+                auto& hits = arrow ? arrowHits : weaponHits;
+                if (hits.size() > 256) {
+                    hits.clear();
+                }
+                hits[a_event->target->GetFormID()] = Clock::now();
                 return RE::BSEventNotifyControl::kContinue;
             }
         };
 
-        bool HitByWeapon(RE::Actor* a_victim)
+        bool HitRecently(const std::unordered_map<RE::FormID, Clock::time_point>& a_hits, RE::Actor* a_victim)
         {
             const std::scoped_lock guard(pendingLock);
-            const auto it = weaponHits.find(a_victim->GetFormID());
-            return it != weaponHits.end() && Clock::now() - it->second < std::chrono::milliseconds(600);
+            const auto it = a_hits.find(a_victim->GetFormID());
+            return it != a_hits.end() && Clock::now() - it->second < std::chrono::milliseconds(600);
         }
+
+        bool HitByWeapon(RE::Actor* a_victim) { return HitRecently(weaponHits, a_victim); }
 
         class DeathSink : public RE::BSTEventSink<RE::TESDeathEvent>
         {
@@ -366,6 +378,19 @@ namespace Hooks
             const auto* camera = RE::PlayerCamera::GetSingleton();
             return camera && camera->IsInFirstPerson() ?
                 Settings::Category::kMeleeFirstPerson : Settings::Category::kMeleeThirdPerson;
+        }
+
+        // A kill by an effect that rode on a blade or an arrow (enchantment, perk,
+        // mod effect) is that attack's kill, not a spell's.
+        Settings::Category ConfirmedCategory(RE::Actor* a_victim)
+        {
+            if (Settings::current.enableMelee && HitByWeapon(a_victim)) {
+                return MeleeCategory();
+            }
+            if (Settings::current.enableRanged && HitRecently(arrowHits, a_victim)) {
+                return Settings::Category::kRanged;
+            }
+            return Settings::Category::kMagic;
         }
 
         Settings::WeaponKind WeaponKindOf(const RE::TESObjectWEAP* a_weapon)
@@ -1348,6 +1373,7 @@ namespace Hooks
             pendingKills.clear();
             seenEffects.clear();
             weaponHits.clear();
+            arrowHits.clear();
             pendingMeleeKills.clear();
         }
     }

@@ -103,7 +103,13 @@ namespace Focus
         if (!player) {
             return keys;
         }
-        if (a_category == Settings::Category::kRanged) {
+        if (a_category == Settings::Category::kMeleeFirstPerson || a_category == Settings::Category::kMeleeThirdPerson) {
+            for (const bool left : { false, true }) {
+                if (auto* held = player->GetEquippedObject(left)) {
+                    Add(keys, held->As<RE::TESObjectWEAP>());
+                }
+            }
+        } else if (a_category == Settings::Category::kRanged) {
             if (auto* held = player->GetEquippedObject(false)) {
                 Add(keys, held->As<RE::TESObjectWEAP>());
             }

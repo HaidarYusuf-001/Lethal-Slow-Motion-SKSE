@@ -27,7 +27,8 @@ namespace
 SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 {
 	SKSE::Init(a_skse);
+	SKSE::AllocTrampoline(14);  // the cinematic camera redirects one call
 	SKSE::GetMessagingInterface()->RegisterListener(OnMessage);
-	logger::info("LethalSlowMo v0.11.1 loaded");
+	logger::info("LethalSlowMo v0.12.0 loaded");
 	return true;
 }

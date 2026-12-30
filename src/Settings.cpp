@@ -168,6 +168,7 @@ namespace Settings
             else if (key == "bCameraMagic") c.cameraMagic = v != 0.0f;
             else if (key == "fCameraChance") c.cameraChance = std::clamp(v, 0.0f, 1.0f);
             else if (key == "bLetterbox") c.letterbox = v != 0.0f;
+            else if (key == "fLetterboxBottomExtra") c.letterboxBottom = std::clamp(v, 0.0f, 0.20f);
             else if (key == "fLetterboxSize") c.letterboxSize = std::clamp(v, 0.03f, 0.20f);
             else if (key == "bHideHUD") c.hideHud = v != 0.0f;
             else if (key == "bWorldGoesQuiet") c.worldQuiet = v != 0.0f;
@@ -293,6 +294,7 @@ namespace Settings
                  << "fCameraChance=" << c.cameraChance << '\n'
                  << "bLetterbox=" << c.letterbox << '\n'
                  << "fLetterboxSize=" << c.letterboxSize << '\n'
+                 << "fLetterboxBottomExtra=" << c.letterboxBottom << '\n'
                  << "bHideHUD=" << c.hideHud << "\n\n";
 
             file << "[SlowMotion]\n"

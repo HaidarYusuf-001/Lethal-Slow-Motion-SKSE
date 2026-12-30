@@ -1,4 +1,4 @@
-# LethalSlowMo v0.11.1 (VS2026)
+# LethalSlowMo v0.12.0 (VS2026)
 
 Native SKSE plugin for Skyrim SE/AE. It predicts whether a player melee attack or player-owned arrow/magic projectile is likely to kill a hostile target, then applies cinematic global slow motion.
 

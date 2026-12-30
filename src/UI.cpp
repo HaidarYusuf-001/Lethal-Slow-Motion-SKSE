@@ -200,6 +200,8 @@ namespace
             Checkbox("Letterbox", c.letterbox, "Black bars at the top and bottom during slow motion. Needs SKSE Menu Framework.");
             if (c.letterbox) {
                 SliderFloat("Bar height", c.letterboxSize, 0.03f, 0.20f, "%.2f", "Height of each bar as a share of the screen.");
+                SliderFloat("Extra bottom bar", c.letterboxBottom, 0.0f, 0.20f, "%.3f",
+                    "Only if the bottom bar looks thinner than the top one on your screen: makes it taller.");
             }
             Checkbox("Hide the HUD", c.hideHud,
                 "Hides the game's HUD and HUD mods during slow motion. Overlays drawn outside the game's menu system may stay.");

@@ -5,6 +5,7 @@
 #include "Settings.h"
 #include "SlowMo.h"
 
+#include <cstring>
 #include <random>
 
 namespace Cinematic
@@ -20,6 +21,7 @@ namespace Cinematic
         {
             Stage             stage{ Stage::kOff };
             std::uint32_t     serial{ 0 };  // which slow motion this belongs to
+            std::uint32_t     reported{ 0 };
             int               angle{ 0 };
             Shots::Shot       shot{};
             Vec               direction{ 0, 1, 0 };  // last flight direction of the projectile
@@ -144,6 +146,15 @@ namespace Cinematic
             return true;
         }
 
+        // One line per slow motion in the debug log: what the camera did, or why not.
+        void Report(std::uint32_t a_serial, std::string_view a_what)
+        {
+            if (state.reported != a_serial && Settings::current.debugLog && Settings::current.cinematicCamera) {
+                logger::info("[Cinematic] {}", a_what);
+            }
+            state.reported = a_serial;
+        }
+
         // Decides what to show this frame. false = leave the camera alone.
         bool Direct(RE::PlayerCamera* a_camera)
         {
@@ -151,6 +162,11 @@ namespace Cinematic
             auto* player = RE::PlayerCharacter::GetSingleton();
             if (!info.active || !Settings::current.cinematicCamera || !player || !Wanted(info.category) ||
                 !Allowed(a_camera, player)) {
+                if (info.active && player && state.stage == Stage::kOff) {
+                    Report(info.serial, !Wanted(info.category) ? "no shot: off for this kind of attack (first person melee never has one)" :
+                        !Allowed(a_camera, player) ? "no shot: not in third person, game paused, or a killmove is playing" :
+                        "no shot: off");
+                }
                 state.stage = info.active ? Stage::kRefused : Stage::kOff;
                 state.serial = info.serial;
                 return false;
@@ -171,6 +187,7 @@ namespace Cinematic
                 state.stage = Stage::kRefused;
                 std::uniform_real_distribution<float> roll(0.0f, 1.0f);
                 if (roll(rng) >= Settings::current.cameraChance) {
+                    Report(info.serial, "no shot: camera chance");
                     return false;
                 }
                 const Vec self = Chest(player);
@@ -185,6 +202,9 @@ namespace Cinematic
                 } else {
                     StartImpact(target);
                 }
+                Report(info.serial, state.stage == Stage::kMelee ? "melee shot" :
+                    state.stage == Stage::kFollow ? "follow shot" :
+                    state.stage == Stage::kImpact ? "impact shot" : "no shot: every angle is blocked");
             }
             if (state.stage == Stage::kRefused) {
                 return false;
@@ -283,10 +303,41 @@ namespace Cinematic
         };
     }
 
+    // The game calls the camera update directly, not through the vtable, so the
+    // call itself is redirected (the same place True Directional Movement uses).
     void Install()
     {
         REL::Relocation<std::uintptr_t> table{ RE::VTABLE_PlayerCamera[0] };
-        CameraHook::func = table.write_vfunc(0x2, CameraHook::thunk);
+        const auto update = reinterpret_cast<const std::uintptr_t*>(table.address())[2];
+        const auto base = REL::Module::get().base();
+        const auto word = [](std::uintptr_t a) { return *reinterpret_cast<const std::uint32_t*>(a); };
+        const auto size = word(base + word(base + 0x3C) + 0x50);  // SizeOfImage
+        const auto target = [](std::uintptr_t a_call) {
+            std::int32_t offset{};
+            std::memcpy(&offset, reinterpret_cast<const void*>(a_call + 1), sizeof(offset));
+            return a_call + 5 + offset;
+        };
+        const auto isCall = [](std::uintptr_t a) { return *reinterpret_cast<const std::uint8_t*>(a) == 0xE8; };
+
+        REL::Relocation<std::uintptr_t> caller{ REL::RelocationID(49852, 50784) };
+        std::uintptr_t site = caller.address() + 0x1A6;
+        // Another mod may have redirected it already; its code is outside the game.
+        const auto elsewhere = [&](std::uintptr_t a) { return a < base || a >= base + size; };
+        if (!isCall(site) || (target(site) != update && !elsewhere(target(site)))) {
+            site = 0;
+            for (std::uintptr_t a = caller.address(); a < caller.address() + 0x400; ++a) {
+                if (isCall(a) && target(a) == update) {
+                    site = a;
+                    break;
+                }
+            }
+        }
+        if (!site) {
+            logger::warn("[Cinematic] camera update not found on this game version; the cinematic camera is unavailable");
+            return;
+        }
+        CameraHook::func = SKSE::GetTrampoline().write_call<5>(site, CameraHook::thunk);
+        logger::info("[Cinematic] camera hook installed");
     }
 
     void Release()

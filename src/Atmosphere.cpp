@@ -26,6 +26,7 @@ namespace Atmosphere
         std::vector<std::uint64_t> focus;        // files in focus, sorted; guarded by lock
         std::atomic_bool byFiles{ false };       // ranged/magic: focus = listed files only
         std::atomic<int> heard{ 0 };             // focus sounds matched, for the log
+        std::atomic<int> listed{ 0 };            // sounds described in the debug log this time
         bool wasSlow{ false };
         bool hidHud{ false };                    // main thread
 
@@ -73,11 +74,11 @@ namespace Atmosphere
 
         bool IsFocus(const RE::BSXAudio2GameSound* a_sound)  // lock held
         {
-            if (byFiles.load(std::memory_order_relaxed)) {
-                return std::binary_search(focus.begin(), focus.end(), Focus::Key(a_sound->resourceID));
+            if (std::binary_search(focus.begin(), focus.end(), Focus::Key(a_sound->resourceID))) {
+                return true;
             }
-            // Melee: the blades are whatever is not one of the quieted branches.
-            return !Quieted(a_sound->category);
+            // Melee: the blades are also whatever is not one of the quieted branches.
+            return !byFiles.load(std::memory_order_relaxed) && !Quieted(a_sound->category);
         }
 
         void Settle(RE::BSXAudio2GameSound* a_sound)
@@ -105,6 +106,10 @@ namespace Atmosphere
                         it = held.emplace(a_sound, Held{ voice, now, now, focused }).first;
                         if (focused) {
                             ++heard;
+                        }
+                        if (Settings::current.debugLog && listed.fetch_add(1) < 24) {
+                            logger::info("[Atmosphere] sound {:016X} {} volume {:.2f} -> {:.2f}", Focus::Key(a_sound->resourceID),
+                                focused ? "in focus" : "quieted", now, now * factor);
                         }
                     }
                     auto& sound = it->second;
@@ -256,6 +261,17 @@ namespace Atmosphere
             }
             MenuAPI::Vec2 screen{};
             std::memcpy(&screen, io + 8, sizeof(screen));  // ImGuiIO::DisplaySize
+            // ImGui's size can be larger than the picture, which cuts off the bottom.
+            const auto picture = RE::BSGraphics::Renderer::GetScreenSize();
+            static bool reported = false;
+            if (!reported) {
+                reported = true;
+                logger::info("[Atmosphere] overlay {}x{}, game picture {}x{}", screen.x, screen.y, picture.width, picture.height);
+            }
+            if (picture.width > 0 && picture.height > 0) {
+                screen.x = std::min(screen.x, static_cast<float>(picture.width));
+                screen.y = std::min(screen.y, static_cast<float>(picture.height));
+            }
             if (screen.x < 16.0f || screen.y < 16.0f) {
                 return;
             }
@@ -280,7 +296,8 @@ namespace Atmosphere
                 constexpr std::uint32_t black = 0xFF000000;
                 const float height = screen.y * bar;
                 draw.rect(list, { 0.0f, 0.0f }, { screen.x, height }, black, black, black, black);
-                draw.rect(list, { 0.0f, screen.y - height }, { screen.x, screen.y }, black, black, black, black);
+                const float bottom = height + screen.y * Settings::current.letterboxBottom;
+                draw.rect(list, { 0.0f, screen.y - bottom }, { screen.x, screen.y }, black, black, black, black);
             }
         }
 
@@ -342,13 +359,13 @@ namespace Atmosphere
         if (a_slow && !wasSlow) {
             const bool files = a_category == Settings::Category::kRanged || a_category == Settings::Category::kMagic;
             const std::scoped_lock guard(lock);
-            if (files) {  // the tracked projectile's sounds may be there already
-                const auto equipped = Focus::Equipped(a_category);
-                focus.insert(focus.end(), equipped.begin(), equipped.end());
-            }
+            // The tracked projectile's sounds may be there already.
+            const auto equipped = Focus::Equipped(a_category);
+            focus.insert(focus.end(), equipped.begin(), equipped.end());
             std::sort(focus.begin(), focus.end());
             byFiles.store(files, std::memory_order_relaxed);
             heard = 0;
+            listed = 0;
         } else if (!a_slow && wasSlow && cfg.debugLog && (cfg.worldQuiet || cfg.focusBoost > 0.0f)) {
             logger::info("[Atmosphere] focus sounds heard: {}", heard.load());
         }

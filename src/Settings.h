@@ -82,12 +82,12 @@ namespace Settings
         bool  freeflowDamageRules{ true };  // count Freeflow's damage rules when predicting
         bool  syncFreeflow{ true };         // Freeflow animations follow slow motion at once
 
-        // Atmosphere during slow motion (both off unless chosen)
-        bool  worldQuiet{ false };
+        // Atmosphere during slow motion (edges off unless chosen)
+        bool  worldQuiet{ true };
         float quietStrength{ 0.70f };
         bool  darkEdges{ false };
         float edgeStrength{ 0.55f };
-        float focusBoost{ 0.0f };     // extra volume of the sounds in focus, 0..2
+        float focusBoost{ 2.0f };     // extra volume of the sounds in focus, 0..2
 
         // Experimental
         bool  cinematicCamera{ false };
@@ -97,12 +97,13 @@ namespace Settings
         float cameraChance{ 1.0f };
         bool  letterbox{ false };
         float letterboxSize{ 0.11f }; // each bar, share of screen height
+        float letterboxBottom{ 0.0f }; // added to the bottom bar, if it looks thinner
         bool  hideHud{ false };
 
         // Projectile prediction
         bool  useDesiredTarget{ true };
         bool  useActorCauseOwnership{ true };
-        bool  useHomingFallback{ true };
+        bool  useHomingFallback{ false };
         bool  requireProjectileLOS{ true };
 
         // Slow motion
