@@ -1,4 +1,4 @@
-# LethalSlowMo v0.10.0 (VS2026)
+# LethalSlowMo v0.11.1 (VS2026)
 
 Native SKSE plugin for Skyrim SE/AE. It predicts whether a player melee attack or player-owned arrow/magic projectile is likely to kill a hostile target, then applies cinematic global slow motion.
 
@@ -17,11 +17,15 @@ Each attack type (light, power, sprint, jump, bash) has its own delay, and each 
 
 ## Atmosphere (optional, off by default)
 
-*The world goes quiet*: ambience, voices, footsteps, magic and music fade during slow motion; weapon sounds stay. *Dark edges*: the corners of the picture darken (needs SKSE Menu Framework). Modelled on Freeflow Combat's effect; Freeflow is not required.
+*The world goes quiet* fades everything except what the attack is about: blades for melee, the arrow and wind for ranged, the spell for magic. *Boost the sounds in focus* makes those louder. *Dark edges* darkens the corners.
+
+## Experimental (off by default)
+
+*Cinematic camera* (third person only): a side shot for melee; for arrows and spells a follow shot, then a shot at the target. It overrides only the final camera transform and FOV, so camera mods take over again when it ends. *Letterbox* adds black bars. *Hide the HUD* hides Scaleform menus, including most HUD mods.
 
 ## Installing or removing mid-save
 
-Safe either way, with the game closed. The plugin has no ESP, scripts or save data; settings live in its INI.
+Safe either way, with the game closed. The plugin has no ESP, scripts or save data; settings live in `LethalSlowMo_User.ini`.
 
 Executions that are not two-actor (paired) animations cannot be detected.
 
@@ -42,7 +46,13 @@ Always compiled in. Install the regular **SKSE Menu Framework** (3.x) mod; no SD
 
 ## Runtime configuration
 
-After installing the plugin, open SKSE Menu Framework -> LethalSlowMo -> Settings. Changes apply immediately; press **Save settings** to persist them to `Data/SKSE/Plugins/LethalSlowMo.ini`.
+After installing the plugin, open SKSE Menu Framework -> LethalSlowMo -> Settings. Changes apply immediately; press **Save settings** to persist them.
+
+### Where settings are kept
+
+Settings live in `Data/SKSE/Plugins/LethalSlowMo_User.ini`. The plugin creates it on first launch and the release package never contains it, so updates do not overwrite it. With Mod Organizer 2 it appears in **Overwrite** (keep it there, or move it into a separate mod of its own, not into this mod's folder). With Vortex or a manual install it is in the game's `Data` folder.
+
+`LethalSlowMo.ini` from versions before 0.11.1 is still read, and copied into the user file on first launch. Updating by replacing the whole mod removes that old file, so **copy it and name the copy `LethalSlowMo_User.ini` before updating from an older version**. To reset to defaults, delete both files.
 
 Hover any option to read what it does. The sections are:
 

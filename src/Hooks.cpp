@@ -1,5 +1,7 @@
 #include "Hooks.h"
 #include "Atmosphere.h"
+#include "Cinematic.h"
+#include "Focus.h"
 #include "FreeflowRules.h"
 #include "FreeflowSync.h"
 
@@ -64,11 +66,29 @@ namespace Hooks
         // player's victim; on the next frame, on the main thread, slow motion
         // starts if that victim really died. No damage estimate is involved.
 
-        // Effects with a duration only count at first contact. A kill by a later
-        // tick is treated as damage over time.
-        constexpr float kContactWindow = 0.25f;
+        // Only the blow itself counts. Effects with a duration (poison, burning
+        // spells) and the later "taper" ticks of an instant effect (the burn
+        // after Firebolt or Fireball) are damage over time.
+        constexpr float kContactWindow = 0.15f;
+
+        std::unordered_map<const RE::ActiveEffect*, float> seenEffects;  // effect -> last elapsed; guarded by pendingLock
 
         std::mutex pendingLock;
+
+        // true the first time this effect instance damages anything.
+        bool FirstBlow(const RE::ActiveEffect* a_effect)
+        {
+            const std::scoped_lock guard(pendingLock);
+            if (seenEffects.size() > 512) {
+                seenEffects.clear();
+            }
+            const auto [it, added] = seenEffects.try_emplace(a_effect, a_effect->elapsedSeconds);
+            // A smaller age at the same address is a new effect.
+            const bool first = added || a_effect->elapsedSeconds < it->second;
+            it->second = a_effect->elapsedSeconds;
+            return first;
+        }
+
         std::vector<RE::ActorHandle> pendingKills;
 
         // Rune (Lobber projectile) and cloak payloads: not "projectile attacks".
@@ -126,7 +146,7 @@ namespace Hooks
                 casting == RE::MagicSystem::CastingType::kConstantEffect) {
                 return false;
             }
-            if (effect->effectItem.duration > 0 && a_effect->elapsedSeconds > kContactWindow) {
+            if (effect->effectItem.duration > 0 || a_effect->elapsedSeconds > kContactWindow) {
                 return false;
             }
             if (excludedMagic.contains(spell)) {
@@ -139,7 +159,8 @@ namespace Hooks
                 return false;
             }
             // HP > 0 before this hit: hits on corpses do not count.
-            return Predict::IsCandidate(player, a_target) && Predict::Health(a_target) > 0.0f;
+            return Predict::IsCandidate(player, a_target) && Predict::Health(a_target) > 0.0f &&
+                FirstBlow(a_effect);
         }
 
         template <class TEffect>
@@ -221,6 +242,39 @@ namespace Hooks
         // motion starts when the engine reports that the player killed someone.
 
         std::vector<RE::ActorHandle> pendingMeleeKills;  // guarded by pendingLock
+
+        std::unordered_map<RE::FormID, Clock::time_point> weaponHits;  // victim -> last hit by the player; guarded by pendingLock
+
+        class HitSink : public RE::BSTEventSink<RE::TESHitEvent>
+        {
+        public:
+            RE::BSEventNotifyControl ProcessEvent(const RE::TESHitEvent* a_event,
+                RE::BSTEventSource<RE::TESHitEvent>*) override
+            {
+                auto* player = RE::PlayerCharacter::GetSingleton();
+                if (!a_event || !player || a_event->cause.get() != player || !a_event->target || a_event->projectile != 0) {
+                    return RE::BSEventNotifyControl::kContinue;
+                }
+                // Weapons, shields and fists; not the ticks of spells or poisons.
+                const auto* source = a_event->source ? RE::TESForm::LookupByID(a_event->source) : nullptr;
+                if (source && !source->Is(RE::FormType::Weapon) && !source->Is(RE::FormType::Armor)) {
+                    return RE::BSEventNotifyControl::kContinue;
+                }
+                const std::scoped_lock guard(pendingLock);
+                if (weaponHits.size() > 256) {
+                    weaponHits.clear();
+                }
+                weaponHits[a_event->target->GetFormID()] = Clock::now();
+                return RE::BSEventNotifyControl::kContinue;
+            }
+        };
+
+        bool HitByWeapon(RE::Actor* a_victim)
+        {
+            const std::scoped_lock guard(pendingLock);
+            const auto it = weaponHits.find(a_victim->GetFormID());
+            return it != weaponHits.end() && Clock::now() - it->second < std::chrono::milliseconds(600);
+        }
 
         class DeathSink : public RE::BSTEventSink<RE::TESDeathEvent>
         {
@@ -849,6 +903,8 @@ namespace Hooks
                     }
                     return;
                 }
+                SlowMo::SetProjectile(token, a_projectile->CreateRefHandle());
+                Atmosphere::AddFocus(Focus::Of(a_projectile));
                 if (cfg.debugLog) {
                     const char* targetSource = usedDesiredTarget ? "desiredTarget" :
                         (usedHomingFallback ? "homing-cone" : "linear-contact");
@@ -873,7 +929,8 @@ namespace Hooks
             for (const auto& handle : batch) {
                 const auto ptr = handle.get();
                 auto* target = ptr.get();
-                if (!target || !SlowMo::CanStart() || SlowMo::WasRejected(target)) {
+                // Burning or poison can kill during a swing; that is not this swing's kill.
+                if (!target || !HitByWeapon(target) || !SlowMo::CanStart() || SlowMo::WasRejected(target)) {
                     continue;
                 }
                 if (SlowMo::Start(MeleeCategory(), target, 0.0f, Predict::Health(target)) &&
@@ -1160,12 +1217,9 @@ namespace Hooks
             const auto now = Clock::now();
             const float delta = std::clamp(std::chrono::duration<float>(now - last).count(), 0.0f, 0.05f);
             last = now;
+            const auto info = SlowMo::Get();
             // Freeflow quiets the world itself during its parry/dodge slow motion.
-            if (FreeflowSync::OwnSlowMoRunning()) {
-                Atmosphere::Release();
-            } else {
-                Atmosphere::Tick(SlowMo::IsActive(), delta);
-            }
+            Atmosphere::Tick(info.active, info.category, delta, !FreeflowSync::OwnSlowMoRunning());
         }
 
         struct AnimEventHook
@@ -1252,6 +1306,7 @@ namespace Hooks
         ProjectileHook<RE::BeamProjectile, Kind::kBeam>::Install(RE::VTABLE_BeamProjectile[0]);
         InstallMagicImpactHooks();
         Atmosphere::Install();
+        Cinematic::Install();
         FreeflowSync::Init(REX::W32::GetModuleHandleW(L"FreeflowCombat"));
         freeflowLoaded = FreeflowSync::Loaded();
         if (freeflowLoaded) {
@@ -1265,6 +1320,8 @@ namespace Hooks
         if (auto* events = RE::ScriptEventSourceHolder::GetSingleton()) {
             static DeathSink deathSink;
             events->AddEventSink<RE::TESDeathEvent>(&deathSink);
+            static HitSink hitSink;
+            events->AddEventSink<RE::TESHitEvent>(&hitSink);
         }
 
         logger::info("Hooks installed (runtime {})", REL::Module::get().version().string());
@@ -1274,6 +1331,7 @@ namespace Hooks
     {
         press = {};
         Atmosphere::Release();
+        Cinematic::Release();
         if (freeflowLoaded) {
             FreeflowRules::Load();  // pick up changes made in Freeflow's menu
         }
@@ -1288,6 +1346,8 @@ namespace Hooks
         {
             const std::scoped_lock guard(pendingLock);
             pendingKills.clear();
+            seenEffects.clear();
+            weaponHits.clear();
             pendingMeleeKills.clear();
         }
     }

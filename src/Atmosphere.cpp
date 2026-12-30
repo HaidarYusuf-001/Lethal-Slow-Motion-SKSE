@@ -1,5 +1,6 @@
 #include "Atmosphere.h"
 
+#include "Focus.h"
 #include "MenuAPI.h"
 #include "Settings.h"
 
@@ -20,6 +21,13 @@ namespace Atmosphere
         std::atomic<float> volume{ 1.0f };
         std::atomic<float> darkness{ 0.0f };
         float amount{ 0.0f };  // 0..1, main thread
+        std::atomic<float> focusVolume{ 1.0f };  // the sounds in focus
+        std::atomic<float> bars{ 0.0f };         // letterbox, share of screen height
+        std::vector<std::uint64_t> focus;        // files in focus, sorted; guarded by lock
+        std::atomic_bool byFiles{ false };       // ranged/magic: focus = listed files only
+        std::atomic<int> heard{ 0 };             // focus sounds matched, for the log
+        bool wasSlow{ false };
+        bool hidHud{ false };                    // main thread
 
         // Changing a sound category's volume does not reach sounds that are
         // already playing, so each playing voice is turned down instead, after
@@ -30,6 +38,7 @@ namespace Atmosphere
             RE::IXAudio2Voice* voice;
             float own;  // what the game wants
             float set;  // what we wrote
+            bool focused;
         };
         std::mutex lock;  // mostly the audio thread
         std::unordered_map<const RE::BSXAudio2GameSound*, Held> held;
@@ -62,10 +71,21 @@ namespace Atmosphere
             return reinterpret_cast<RE::IXAudio2Voice*>(a_sound->sourceVoice);
         }
 
+        bool IsFocus(const RE::BSXAudio2GameSound* a_sound)  // lock held
+        {
+            if (byFiles.load(std::memory_order_relaxed)) {
+                return std::binary_search(focus.begin(), focus.end(), Focus::Key(a_sound->resourceID));
+            }
+            // Melee: the blades are whatever is not one of the quieted branches.
+            return !Quieted(a_sound->category);
+        }
+
         void Settle(RE::BSXAudio2GameSound* a_sound)
         {
-            const float factor = volume.load(std::memory_order_relaxed);
-            if (factor >= 1.0f && heldCount.load(std::memory_order_relaxed) == 0) {
+            const float quiet = volume.load(std::memory_order_relaxed);
+            const float boost = focusVolume.load(std::memory_order_relaxed);
+            const bool active = quiet < 1.0f || boost > 1.0f;
+            if (!active && heldCount.load(std::memory_order_relaxed) == 0) {
                 return;
             }
             const std::scoped_lock guard(lock);
@@ -75,22 +95,29 @@ namespace Atmosphere
                 held.erase(it);
                 it = held.end();
             }
-            if (voice && (it != held.end() || (factor < 1.0f && Quieted(a_sound->category)))) {
-                float now = 1.0f;
-                voice->GetVolume(&now);
-                if (it == held.end()) {
-                    it = held.emplace(a_sound, Held{ voice, now, now }).first;
-                }
-                auto& sound = it->second;
-                if (std::abs(now - sound.set) > 1e-4f) {
-                    sound.own = now;  // the game has set it since
-                }
-                sound.set = sound.own * factor;
-                if (now != sound.set) {
-                    voice->SetVolume(sound.set);
-                }
-                if (factor >= 1.0f) {
-                    held.erase(it);
+            if (voice && (it != held.end() || active)) {
+                const bool focused = it != held.end() ? it->second.focused : IsFocus(a_sound);
+                const float factor = focused ? boost : quiet;
+                if (it != held.end() || factor != 1.0f) {
+                    float now = 1.0f;
+                    voice->GetVolume(&now);
+                    if (it == held.end()) {
+                        it = held.emplace(a_sound, Held{ voice, now, now, focused }).first;
+                        if (focused) {
+                            ++heard;
+                        }
+                    }
+                    auto& sound = it->second;
+                    if (std::abs(now - sound.set) > 1e-4f) {
+                        sound.own = now;  // the game has set it since
+                    }
+                    sound.set = sound.own * factor;
+                    if (now != sound.set) {
+                        voice->SetVolume(sound.set);
+                    }
+                    if (!active) {
+                        held.erase(it);
+                    }
                 }
             }
             heldCount.store(static_cast<int>(held.size()), std::memory_order_relaxed);
@@ -155,7 +182,8 @@ namespace Atmosphere
                 auto* ui = RE::UI::GetSingleton();
                 if (a_event && a_event->opening && ui) {
                     const auto menu = ui->GetMenu(a_event->menuName);
-                    if (!menu || menu->PausesGame()) {
+                    if (!menu || menu->PausesGame() || a_event->menuName == RE::Console::MENU_NAME ||
+                        a_event->menuName == RE::DialogueMenu::MENU_NAME) {
                         Release();
                     }
                 }
@@ -213,11 +241,12 @@ namespace Atmosphere
             void (*rect)(void*, const MenuAPI::Vec2, const MenuAPI::Vec2, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t){ nullptr };
         } draw;
 
-        // Behind every window, in front of the game. Clear middle, dark corners.
+        // Behind every window, in front of the game. Dark corners, then the bars.
         void __stdcall DrawEdges()
         {
             const float k = darkness.load(std::memory_order_relaxed);
-            if (k <= 0.004f) {
+            const float bar = bars.load(std::memory_order_relaxed);
+            if (k <= 0.004f && bar <= 0.001f) {
                 return;
             }
             const auto* io = static_cast<const char*>(draw.io());
@@ -230,20 +259,47 @@ namespace Atmosphere
             if (screen.x < 16.0f || screen.y < 16.0f) {
                 return;
             }
-            constexpr int kX = 48, kY = 27;
-            const float w = screen.x / kX, h = screen.y / kY;
-            const auto dark = [k](int a_x, int a_y) {
-                const float distance = std::hypot(2.0f * a_x / kX - 1.0f, 2.0f * a_y / kY - 1.0f);
-                const float t = std::clamp((distance - 0.70f) / 0.714f, 0.0f, 1.0f);
-                return static_cast<std::uint32_t>(255.0f * k * t * t * (3.0f - 2.0f * t) + 0.5f) << 24;
-            };
-            for (int y = 0; y < kY; ++y) {
-                for (int x = 0; x < kX; ++x) {
-                    const auto a = dark(x, y), b = dark(x + 1, y), c = dark(x + 1, y + 1), d = dark(x, y + 1);
-                    if (a | b | c | d) {
-                        draw.rect(list, { x * w, y * h }, { (x + 1) * w, (y + 1) * h }, a, b, c, d);
+            if (k > 0.004f) {
+                constexpr int kX = 48, kY = 27;
+                const float w = screen.x / kX, h = screen.y / kY;
+                const auto dark = [k](int a_x, int a_y) {
+                    const float distance = std::hypot(2.0f * a_x / kX - 1.0f, 2.0f * a_y / kY - 1.0f);
+                    const float t = std::clamp((distance - 0.70f) / 0.714f, 0.0f, 1.0f);
+                    return static_cast<std::uint32_t>(255.0f * k * t * t * (3.0f - 2.0f * t) + 0.5f) << 24;
+                };
+                for (int y = 0; y < kY; ++y) {
+                    for (int x = 0; x < kX; ++x) {
+                        const auto a = dark(x, y), b = dark(x + 1, y), c = dark(x + 1, y + 1), d = dark(x, y + 1);
+                        if (a | b | c | d) {
+                            draw.rect(list, { x * w, y * h }, { (x + 1) * w, (y + 1) * h }, a, b, c, d);
+                        }
                     }
                 }
+            }
+            if (bar > 0.001f) {
+                constexpr std::uint32_t black = 0xFF000000;
+                const float height = screen.y * bar;
+                draw.rect(list, { 0.0f, 0.0f }, { screen.x, height }, black, black, black, black);
+                draw.rect(list, { 0.0f, screen.y - height }, { screen.x, screen.y }, black, black, black, black);
+            }
+        }
+
+        // Scaleform menus, the game's HUD and HUD mods among them. Only what we
+        // hid is shown again.
+        void SetHudHidden(bool a_hide)
+        {
+            auto* ui = RE::UI::GetSingleton();
+            if (!ui || a_hide == hidHud) {
+                return;
+            }
+            if (a_hide) {
+                if (ui->IsShowingMenus()) {
+                    ui->ShowMenus(false);
+                    hidHud = true;
+                }
+            } else {
+                ui->ShowMenus(true);
+                hidHud = false;
             }
         }
 
@@ -262,7 +318,7 @@ namespace Atmosphere
                 Find(framework, draw.rect, "ImDrawList_AddRectFilledMultiColor")) {
                 draw.registerHud(DrawEdges);
             } else {
-                logger::warn("[Atmosphere] 'dark edges' needs a SKSE Menu Framework that can draw on screen");
+                logger::warn("[Atmosphere] dark edges and letterbox need a SKSE Menu Framework that can draw on screen");
             }
         }
     }
@@ -277,22 +333,62 @@ namespace Atmosphere
         }
     }
 
-    void Tick(bool a_slow, float a_delta)
+    void Tick(bool a_slow, Settings::Category a_category, float a_delta, bool a_sounds)
     {
         amount = std::clamp(amount + (a_slow ? a_delta / kFadeIn : -a_delta / kFadeOut), 0.0f, 1.0f);
         const auto& cfg = Settings::current;
         const float soft = amount * amount * (3.0f - 2.0f * amount);
-        volume.store(cfg.worldQuiet ? 1.0f - soft * cfg.quietStrength : 1.0f, std::memory_order_relaxed);
+
+        if (a_slow && !wasSlow) {
+            const bool files = a_category == Settings::Category::kRanged || a_category == Settings::Category::kMagic;
+            const std::scoped_lock guard(lock);
+            if (files) {  // the tracked projectile's sounds may be there already
+                const auto equipped = Focus::Equipped(a_category);
+                focus.insert(focus.end(), equipped.begin(), equipped.end());
+            }
+            std::sort(focus.begin(), focus.end());
+            byFiles.store(files, std::memory_order_relaxed);
+            heard = 0;
+        } else if (!a_slow && wasSlow && cfg.debugLog && (cfg.worldQuiet || cfg.focusBoost > 0.0f)) {
+            logger::info("[Atmosphere] focus sounds heard: {}", heard.load());
+        }
+        if (!a_slow && wasSlow) {
+            const std::scoped_lock guard(lock);
+            focus.clear();
+        }
+        wasSlow = a_slow;
+
+        volume.store(a_sounds && cfg.worldQuiet ? 1.0f - soft * cfg.quietStrength : 1.0f, std::memory_order_relaxed);
+        focusVolume.store(a_sounds ? 1.0f + soft * cfg.focusBoost : 1.0f, std::memory_order_relaxed);
         darkness.store(cfg.darkEdges ? soft * cfg.edgeStrength : 0.0f, std::memory_order_relaxed);
+        bars.store(cfg.letterbox ? soft * cfg.letterboxSize : 0.0f, std::memory_order_relaxed);
+        SetHudHidden(a_slow && cfg.hideHud);
+    }
+
+    void AddFocus(const std::vector<std::uint64_t>& a_files)
+    {
+        const std::scoped_lock guard(lock);
+        focus.insert(focus.end(), a_files.begin(), a_files.end());
+        std::sort(focus.begin(), focus.end());
     }
 
     void Release()
     {
         amount = 0.0f;
         volume.store(1.0f, std::memory_order_relaxed);
+        focusVolume.store(1.0f, std::memory_order_relaxed);
         darkness.store(0.0f, std::memory_order_relaxed);
+        bars.store(0.0f, std::memory_order_relaxed);
+        SetHudHidden(false);
+        {
+            const std::scoped_lock guard(lock);
+            focus.clear();
+        }
+        wasSlow = false;
     }
 
     float Volume() { return volume.load(std::memory_order_relaxed); }
     float Darkness() { return darkness.load(std::memory_order_relaxed); }
+    float FocusVolume() { return focusVolume.load(std::memory_order_relaxed); }
+    float Bars() { return bars.load(std::memory_order_relaxed); }
 }

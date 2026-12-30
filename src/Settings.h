@@ -87,6 +87,17 @@ namespace Settings
         float quietStrength{ 0.70f };
         bool  darkEdges{ false };
         float edgeStrength{ 0.55f };
+        float focusBoost{ 0.0f };     // extra volume of the sounds in focus, 0..2
+
+        // Experimental
+        bool  cinematicCamera{ false };
+        bool  cameraMelee{ true };    // third person melee
+        bool  cameraRanged{ true };
+        bool  cameraMagic{ true };
+        float cameraChance{ 1.0f };
+        bool  letterbox{ false };
+        float letterboxSize{ 0.11f }; // each bar, share of screen height
+        bool  hideHud{ false };
 
         // Projectile prediction
         bool  useDesiredTarget{ true };

@@ -19,6 +19,9 @@ namespace SlowMo
             float             tail{ 0.8f };
             std::uintptr_t    projectileToken{ 0 };
             RE::ActorHandle   target{};
+            RE::ObjectRefHandle projectile{};
+            Settings::Category category{};
+            std::uint32_t     serial{ 0 };
             Clock::time_point endAt{};
             Clock::time_point readyAt{};
         };
@@ -91,6 +94,21 @@ namespace SlowMo
         return state.active;
     }
 
+    Info Get()
+    {
+        const std::scoped_lock guard(lock);
+        return { state.active, state.category, state.target, state.projectile, state.serial, state.applied,
+            state.projectileImpactSeen, state.killSeen };
+    }
+
+    void SetProjectile(std::uintptr_t a_projectileToken, RE::ObjectRefHandle a_projectile)
+    {
+        const std::scoped_lock guard(lock);
+        if (state.active && state.projectileToken == a_projectileToken) {
+            state.projectile = a_projectile;
+        }
+    }
+
     bool CanStart()
     {
         const std::scoped_lock guard(lock);
@@ -128,6 +146,9 @@ namespace SlowMo
         }
 
         state.active = true;
+        state.category = a_category;
+        ++state.serial;
+        state.projectile = {};
         state.killSeen = false;
         state.projectileImpactSeen = false;
         state.applied = profile.timeMultiplier;

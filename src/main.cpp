@@ -28,6 +28,6 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 {
 	SKSE::Init(a_skse);
 	SKSE::GetMessagingInterface()->RegisterListener(OnMessage);
-	logger::info("LethalSlowMo v0.10.0 loaded");
+	logger::info("LethalSlowMo v0.11.1 loaded");
 	return true;
 }

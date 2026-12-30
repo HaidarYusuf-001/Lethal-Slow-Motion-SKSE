@@ -4,7 +4,11 @@ namespace Settings
 {
     namespace
     {
-        constexpr std::string_view kIniPath = "Data/SKSE/Plugins/LethalSlowMo.ini";
+        // The player's settings live in a file the mod never ships, so an update
+        // cannot overwrite them. The other file is where versions before 0.11.1
+        // kept them; it is still read, and never written.
+        constexpr std::string_view kUserPath = "Data/SKSE/Plugins/LethalSlowMo_User.ini";
+        constexpr std::string_view kOldPath = "Data/SKSE/Plugins/LethalSlowMo.ini";
 
         std::string Trim(const std::string& s)
         {
@@ -157,6 +161,15 @@ namespace Settings
             else if (key == "bCustomCombatSupport") c.customCombatSupport = v != 0.0f;
             else if (key == "bFreeflowSyncAnimations") c.syncFreeflow = v != 0.0f;
             else if (key == "bFreeflowDamageRules") c.freeflowDamageRules = v != 0.0f;
+            else if (key == "fFocusBoost") c.focusBoost = std::clamp(v, 0.0f, 2.0f);
+            else if (key == "bCinematicCamera") c.cinematicCamera = v != 0.0f;
+            else if (key == "bCameraMeleeThirdPerson") c.cameraMelee = v != 0.0f;
+            else if (key == "bCameraRanged") c.cameraRanged = v != 0.0f;
+            else if (key == "bCameraMagic") c.cameraMagic = v != 0.0f;
+            else if (key == "fCameraChance") c.cameraChance = std::clamp(v, 0.0f, 1.0f);
+            else if (key == "bLetterbox") c.letterbox = v != 0.0f;
+            else if (key == "fLetterboxSize") c.letterboxSize = std::clamp(v, 0.03f, 0.20f);
+            else if (key == "bHideHUD") c.hideHud = v != 0.0f;
             else if (key == "bWorldGoesQuiet") c.worldQuiet = v != 0.0f;
             else if (key == "fQuietStrength") c.quietStrength = std::clamp(v, 0.0f, 1.0f);
             else if (key == "bDarkEdges") c.darkEdges = v != 0.0f;
@@ -194,50 +207,60 @@ namespace Settings
             else if (key == "fMagicDamageMultiplier") c.magicDamageMultiplier = std::clamp(v, 0.25f, 3.0f);
             else if (key == "fMeleeReachMult") c.meleeReachMult = std::clamp(v, 0.5f, 2.5f);
         }
+
+        bool ReadFile(std::string_view a_path)
+        {
+            std::ifstream file{ std::string(a_path) };
+            if (!file) {
+                return false;
+            }
+
+            std::string line;
+            while (std::getline(file, line)) {
+                const auto comment = line.find_first_of(";#");
+                if (comment != std::string::npos) {
+                    line.erase(comment);
+                }
+                line = Trim(line);
+                const auto eq = line.find('=');
+                if (eq == std::string::npos) {
+                    continue;
+                }
+                try {
+                    Apply(Trim(line.substr(0, eq)), std::stof(Trim(line.substr(eq + 1))));
+                } catch (const std::exception&) {
+                    logger::warn("Invalid INI line: {}", line);
+                }
+            }
+            logger::info("LethalSlowMo settings read from {}", a_path);
+            return true;
+        }
     }
 
     void Load()
     {
         current = Data{};
-        std::ifstream file{ std::string(kIniPath) };
-        if (!file) {
-            logger::warn("INI not found, using default settings");
-            return;
+        ReadFile(kOldPath);  // settings from before 0.11.1, if still there
+        if (!ReadFile(kUserPath)) {
+            // First run: keep what was just read (or the defaults) in the user's own file.
+            Save();
         }
-
-        std::string line;
-        while (std::getline(file, line)) {
-            const auto comment = line.find_first_of(";#");
-            if (comment != std::string::npos) {
-                line.erase(comment);
-            }
-            line = Trim(line);
-            const auto eq = line.find('=');
-            if (eq == std::string::npos) {
-                continue;
-            }
-            try {
-                Apply(Trim(line.substr(0, eq)), std::stof(Trim(line.substr(eq + 1))));
-            } catch (const std::exception&) {
-                logger::warn("Invalid INI line: {}", line);
-            }
-        }
-        logger::info("LethalSlowMo settings loaded");
     }
 
     bool Save()
     {
         try {
             std::filesystem::create_directories("Data/SKSE/Plugins");
-            std::ofstream file{ std::string(kIniPath), std::ios::trunc };
+            std::ofstream file{ std::string(kUserPath), std::ios::trunc };
             if (!file) {
-                logger::error("Could not write {}", kIniPath);
+                logger::error("Could not write {}", kUserPath);
                 return false;
             }
 
             const auto& c = current;
             file << std::fixed << std::setprecision(3);
-            file << "; LethalSlowMo - can also be edited in SKSE Menu Framework\n\n";
+            file << "; LethalSlowMo - your settings. Updating the mod never replaces this file.\n"
+                 << "; Change them in SKSE Menu Framework, or edit here while the game is closed.\n\n";
             file << "[General]\n"
                  << "bEnableMelee=" << c.enableMelee << '\n'
                  << "bEnableRanged=" << c.enableRanged << '\n'
@@ -259,7 +282,18 @@ namespace Settings
                  << "bWorldGoesQuiet=" << c.worldQuiet << '\n'
                  << "fQuietStrength=" << c.quietStrength << '\n'
                  << "bDarkEdges=" << c.darkEdges << '\n'
-                 << "fDarkEdgesStrength=" << c.edgeStrength << "\n\n";
+                 << "fDarkEdgesStrength=" << c.edgeStrength << '\n'
+                 << "fFocusBoost=" << c.focusBoost << "\n\n";
+
+            file << "[Experimental]\n"
+                 << "bCinematicCamera=" << c.cinematicCamera << '\n'
+                 << "bCameraMeleeThirdPerson=" << c.cameraMelee << '\n'
+                 << "bCameraRanged=" << c.cameraRanged << '\n'
+                 << "bCameraMagic=" << c.cameraMagic << '\n'
+                 << "fCameraChance=" << c.cameraChance << '\n'
+                 << "bLetterbox=" << c.letterbox << '\n'
+                 << "fLetterboxSize=" << c.letterboxSize << '\n'
+                 << "bHideHUD=" << c.hideHud << "\n\n";
 
             file << "[SlowMotion]\n"
                  << "fMaxProjectileSlowMoSeconds=" << c.maxProjectileSlowMo << '\n'

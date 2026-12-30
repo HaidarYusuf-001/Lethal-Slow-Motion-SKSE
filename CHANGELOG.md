@@ -6,6 +6,24 @@ This document records the changes from the initial source project, the Visual St
 
 ---
 
+# 0.11.1 — Build fix, settings survive updates
+
+- Fixed an MSVC compile error in Focus.cpp (iterating the weather sound list through a const pointer).
+- Settings are now saved to `LethalSlowMo_User.ini`, which the package does not contain. An existing `LethalSlowMo.ini` is read and migrated on first launch.
+- The package no longer ships an INI.
+- Sources were type-checked against the real CommonLibSSE-NG headers with Clang on Linux. Not compiled with MSVC, not tested in game.
+
+---
+
+# 0.11.0 — Sound focus, damage over time fix, experimental camera
+
+- Fixed: burning, poison and other damage over time no longer starts slow motion when it kills.
+- The quiet world follows the attack: blades, arrow and wind, or spell. New boost slider for those sounds.
+- Experimental: cinematic camera, letterbox, hide HUD.
+- Not compiled with MSVC and not tested in game by the author of this change.
+
+---
+
 # 0.10.0 — Atmosphere
 
 - Optional "The world goes quiet" and "Dark edges" effects during slow motion, each with a strength slider. Off by default. Modelled on Freeflow Combat (GPL-3.0); Freeflow is not required.

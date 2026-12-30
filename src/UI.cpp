@@ -173,17 +173,36 @@ namespace
 
         if (Header("Atmosphere", "Optional feel while slow motion is active. Works with any combat setup.", kOpenByDefault)) {
             Checkbox("The world goes quiet", c.worldQuiet,
-                "Ambience, voices, footsteps, magic and music fade while time is slow. Weapon swings, blocks and impacts stay as loud as ever.");
+                "Other sounds fade while time is slow. Melee keeps the blades; arrows keep the arrow and wind; magic keeps the spell.");
             if (c.worldQuiet) {
                 SliderFloat("How quiet", c.quietStrength, 0.0f, 1.0f, "%.2f",
-                    "How far the other sounds fade. 1.00 = silent, so only the blades are heard.");
+                    "How far the other sounds fade. 1.00 = silent, only the sounds in focus remain.");
             }
+            SliderFloat("Boost the sounds in focus", c.focusBoost, 0.0f, 2.0f, "%.2f",
+                "Extra volume during slow motion for what you should hear: blades for melee, the arrow and wind for ranged, the spell for magic. 0.50 = 50% louder.");
             Checkbox("Dark edges", c.darkEdges,
                 "The edges of the picture go dark while time is slow. Needs SKSE Menu Framework.");
             if (c.darkEdges) {
                 SliderFloat("How dark", c.edgeStrength, 0.0f, 1.0f, "%.2f",
                     "Darkness of the corners.");
             }
+        }
+
+        if (Header("Experimental", "New features that may not suit every setup. All off by default.")) {
+            Checkbox("Cinematic camera", c.cinematicCamera,
+                "A camera shot of the lethal blow during slow motion. Third person only. Your camera returns when slow motion ends.");
+            if (c.cinematicCamera) {
+                Checkbox("Camera for third person melee", c.cameraMelee, "A side shot of the swing and where it lands.");
+                Checkbox("Camera for arrows and bolts", c.cameraRanged, "Follows the arrow, then waits at the target for the hit.");
+                Checkbox("Camera for magic", c.cameraMagic, "Follows the spell, then waits at the target for the hit.");
+                SliderFloat("How often", c.cameraChance, 0.0f, 1.0f, "%.2f", "Share of slow motions that get a camera shot. 1.00 = every one.");
+            }
+            Checkbox("Letterbox", c.letterbox, "Black bars at the top and bottom during slow motion. Needs SKSE Menu Framework.");
+            if (c.letterbox) {
+                SliderFloat("Bar height", c.letterboxSize, 0.03f, 0.20f, "%.2f", "Height of each bar as a share of the screen.");
+            }
+            Checkbox("Hide the HUD", c.hideHud,
+                "Hides the game's HUD and HUD mods during slow motion. Overlays drawn outside the game's menu system may stay.");
         }
 
         if (Header("Compatibility", "How the mod behaves together with other combat mods.", kOpenByDefault)) {
@@ -251,7 +270,7 @@ namespace
                 dirty = false;
             }
         }
-        Help("Write the current settings to Data/SKSE/Plugins/LethalSlowMo.ini so they are kept after you quit.");
+        Help("Write the current settings to Data/SKSE/Plugins/LethalSlowMo_User.ini. They are kept after you quit, and updating the mod does not replace this file.");
     }
 }
 
