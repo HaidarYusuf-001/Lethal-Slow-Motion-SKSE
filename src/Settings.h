@@ -82,6 +82,12 @@ namespace Settings
         bool  freeflowDamageRules{ true };  // count Freeflow's damage rules when predicting
         bool  syncFreeflow{ true };         // Freeflow animations follow slow motion at once
 
+        // Melee accuracy
+        bool  engineKillCheck{ true };   // use the engine's killmove test instead of margin / threshold
+        bool  learnFromHits{ true };     // lower the estimate when real hits fall short of it
+        bool  slowOnMissedKill{ true };  // start at the kill if the swing was not predicted
+        bool  guaranteeKill{ false };    // finish a survivor of a predicted blow, like a killmove
+
         // Atmosphere during slow motion (edges off unless chosen)
         bool  worldQuiet{ true };
         float quietStrength{ 0.70f };

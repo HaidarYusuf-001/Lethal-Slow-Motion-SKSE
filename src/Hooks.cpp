@@ -1,5 +1,6 @@
 #include "Hooks.h"
 #include "Atmosphere.h"
+#include "Calibration.h"
 #include "Cinematic.h"
 #include "Focus.h"
 #include "FreeflowRules.h"
@@ -311,7 +312,9 @@ namespace Hooks
                 const auto sinceState = Clock::now().time_since_epoch() - Clock::duration(lastSwingState.load());
                 const bool swinging = player->AsActorState()->GetAttackState() == RE::ATTACK_STATE_ENUM::kSwing ||
                     sinceState < std::chrono::milliseconds(500);
-                if (!swinging || sinceSwing < std::chrono::milliseconds(1500)) {
+                // A swing that raised its event was predicted on; if that said no and
+                // the blow killed anyway, this is the late but certain start.
+                if (!swinging || (!cfg.slowOnMissedKill && sinceSwing < std::chrono::milliseconds(1500))) {
                     return RE::BSEventNotifyControl::kContinue;
                 }
                 if (cfg.skipSequences && (Sequence::Active(player) || Sequence::Active(victim))) {
@@ -327,6 +330,128 @@ namespace Hooks
         {
             const float width = a_actor->GetBoundMax().x - a_actor->GetBoundMin().x;
             return std::clamp(width * 0.5f * a_actor->GetScale(), 25.0f, 200.0f);
+        }
+
+        // ---------------- Melee: verdict and outcome ----------------
+
+        Calibration::Ratio lightRatio;
+        Calibration::Ratio powerRatio;
+
+        // What became of the last melee blow that looked deadly. Main thread only.
+        struct Watch
+        {
+            bool              active{ false };
+            bool              lethal{ false };  // we called it a kill
+            bool              power{ false };
+            bool              engine{ false };
+            RE::ActorHandle   target{};
+            float             predicted{ 0.0f };
+            float             before{ 0.0f };
+            float             after{ 0.0f };    // health at the first drop
+            bool              blocked{ false }; // the victim was blocking then
+            Clock::time_point started{};
+            Clock::time_point landed{};         // zero until health drops
+        };
+        Watch watch;
+
+        struct Verdict
+        {
+            bool lethal{ false };  // start slow motion
+            bool watch{ false };   // worth measuring what really happens
+            bool engine{ false };
+        };
+
+        // a_engine: the engine's killmove test for this swing, if it could be asked.
+        Verdict Judge(RE::Actor* a_target, float a_damage, bool a_critical, bool a_power, bool a_engine,
+            bool a_useEngine, float a_threshold)
+        {
+            const auto& cfg = Settings::current;
+            const auto& ratio = a_power ? powerRatio : lightRatio;
+            const float health = Predict::Health(a_target);
+            bool raw = false;
+            if (a_useEngine) {
+                raw = a_engine;  // no margin and no HP threshold, as for a killmove
+            } else {
+                raw = (!a_critical && Predict::IsLethal(a_target, a_damage, cfg.safetyMargin)) ||
+                    (a_damage > 0.0f && Predict::BelowThreshold(a_target, a_threshold));
+            }
+            const bool veto = raw && cfg.learnFromHits && ratio.Vetoes(a_damage, health);
+            return { raw && !veto, raw, a_engine };
+        }
+
+        void ArmWatch(RE::Actor* a_target, float a_predicted, bool a_power, const Verdict& a_verdict)
+        {
+            const auto handle = a_target->GetHandle();
+            if (watch.active && watch.target == handle) {
+                watch.lethal = watch.lethal || a_verdict.lethal;
+                return;
+            }
+            watch = { true, a_verdict.lethal, a_power, a_verdict.engine, handle, a_predicted,
+                Predict::Health(a_target), 0.0f, false, Clock::now(), {} };
+        }
+
+        void UpdateWatch(RE::PlayerCharacter* a_player)
+        {
+            if (!watch.active) {
+                return;
+            }
+            const auto& cfg = Settings::current;
+            const auto ptr = watch.target.get();
+            auto* target = ptr.get();
+            const auto now = Clock::now();
+            if (!target) {
+                watch.active = false;
+                return;
+            }
+            const float health = Predict::Health(target);
+            if (watch.landed == Clock::time_point{}) {
+                if (target->IsDead() || health < watch.before - 0.5f) {
+                    watch.landed = now;
+                    watch.after = health;
+                    watch.blocked = target->IsBlocking();
+                } else if (now - watch.started > std::chrono::seconds(5)) {
+                    watch.active = false;
+                    if (cfg.debugLog) {
+                        logger::info("[Outcome] no hit on {:08X} within 5 s (miss, block or too slow)", target->GetFormID());
+                    }
+                }
+                return;
+            }
+            // Give the hit report and on-hit effects a moment.
+            if (now - watch.landed < std::chrono::milliseconds(200)) {
+                return;
+            }
+            watch.active = false;
+
+            const bool died = target->IsDead() || health <= 0.0f;
+            const bool mine = HitByWeapon(target);  // not a follower's blow or poison
+            auto& ratio = watch.power ? powerRatio : lightRatio;
+            const bool blocked = watch.blocked || target->IsBlocking();
+            if (mine && !blocked) {
+                if (watch.after > 0.0f) {
+                    ratio.Exact(watch.predicted, watch.before - watch.after);
+                } else {
+                    ratio.AtLeast(watch.predicted, watch.before);
+                }
+            }
+            if (cfg.debugLog) {
+                logger::info("[Outcome] target={:08X} predicted={:.1f} engineSaysKill={} HP={:.1f}->{:.1f} {} ({}) learned ratio={:.2f}",
+                    target->GetFormID(), watch.predicted, watch.engine, watch.before, watch.after,
+                    died ? "died" : "survived", mine ? "player weapon" : "other source", ratio.value);
+            }
+            if (died) {
+                return;
+            }
+            // Optional: finish it the way a killmove does, but only if the blow landed.
+            if (cfg.guaranteeKill && watch.lethal && mine && !SlowMo::WasRejected(target) &&
+                !blocked && !target->IsEssential()) {
+                target->KillImpl(a_player, health + 1.0f, true, false);
+                return;
+            }
+            const auto info = SlowMo::Get();
+            if (info.active && info.target == watch.target) {
+                SlowMo::EndSwing();  // it landed and did not kill: do not linger
+            }
         }
 
         // ---------------- Melee ----------------
@@ -493,9 +618,15 @@ namespace Hooks
 
                 bool critical = false;
                 const float damage = Predict::Melee(a_player, target, entry, attack->IsLeftAttack(), critical);
-                // A random critical is never "certain", so it only passes via the HP threshold.
-                const bool lethal = !critical && Predict::IsLethal(target, damage, cfg.safetyMargin);
-                if (lethal || (damage > 0.0f && Predict::BelowThreshold(target, threshold))) {
+                // The engine test takes no hand, so left hand attacks use the estimate.
+                const bool useEngine = cfg.engineKillCheck && !attack->IsLeftAttack();
+                const bool engine = useEngine && Predict::EngineSaysKill(a_player, target);
+                const bool power = type == Settings::kPower;
+                const auto verdict = Judge(target, damage, critical, power, engine, useEngine, threshold);
+                if (verdict.watch) {
+                    ArmWatch(target, damage, power, verdict);
+                }
+                if (verdict.lethal) {
                     if (SlowMo::WasRejected(target)) {
                         return;
                     }
@@ -1102,7 +1233,8 @@ namespace Hooks
         }
 
         // Vanilla damage for a light or a heavy, with the attack data Freeflow will use at contact.
-        float SwingDamage(RE::PlayerCharacter* a_player, RE::Actor* a_target, bool a_heavy, bool& a_critical)
+        float SwingDamage(RE::PlayerCharacter* a_player, RE::Actor* a_target, bool a_heavy, bool& a_critical,
+            bool& a_engine)
         {
             auto* process = a_player->GetActorRuntimeData().currentProcess;
             auto* race = a_player->GetRace();
@@ -1118,6 +1250,8 @@ namespace Hooks
                 }
             }
             const float damage = Predict::Melee(a_player, a_target, a_player->GetEquippedEntryData(false), false, a_critical);
+            // Asked while the attack data of the coming swing is in place.
+            a_engine = Settings::current.engineKillCheck && Predict::EngineSaysKill(a_player, a_target);
             if (swapped) {
                 process->high->attackData = previous;
             }
@@ -1158,7 +1292,8 @@ namespace Hooks
             const auto category = Settings::Category::kMeleeThirdPerson;
             const auto& profile = cfg.For(category);
             bool critical = false;
-            float damage = SwingDamage(a_player, target, a_heavy, critical);
+            bool engine = false;
+            float damage = SwingDamage(a_player, target, a_heavy, critical, engine);
             bool byRules = false;
             if (cfg.freeflowDamageRules) {
                 damage = FreeflowRules::Scale(damage, a_heavy);
@@ -1166,13 +1301,20 @@ namespace Hooks
                 const float share = FreeflowRules::KillShare(info, a_heavy);
                 byRules = share > 0.0f && info.health <= share * info.maxHealth;
             }
-            const bool lethal = byRules || (!critical && Predict::IsLethal(target, damage, cfg.safetyMargin));
-            if (!lethal && !(damage > 0.0f && Predict::BelowThreshold(target, profile.healthThreshold))) {
+            auto verdict = Judge(target, damage, critical, a_heavy, engine, cfg.engineKillCheck,
+                profile.healthThreshold);
+            // Freeflow's own finishing rules hold whatever the engine thinks.
+            verdict.lethal = verdict.lethal || byRules;
+            if (verdict.lethal || verdict.watch) {
+                ArmWatch(target, damage, a_heavy, verdict);
+            }
+            if (!verdict.lethal) {
                 return false;
             }
 
             // Contact is up to about 0.8 game seconds away, longer in real time when slowed.
-            const float minWait = std::min(0.8f / std::max(profile.timeMultiplier, 0.05f), 3.5f);
+            // A miss or a survivor ends it sooner (TrackPressSwing, UpdateWatch).
+            const float minWait = std::min(1.2f / std::max(profile.timeMultiplier, 0.05f), 4.5f);
             if (!SlowMo::Start(category, target, damage, Predict::Health(target), 0, 0.0f, minWait)) {
                 return false;
             }
@@ -1280,6 +1422,7 @@ namespace Hooks
                 ProcessPendingKills();
                 ProcessMeleeKills();
                 UpdateDelayedMelee();
+                UpdateWatch(a_this);
                 SlowMo::Update();
                 FreeflowSync::Update(std::abs(RE::BSTimer::QGlobalTimeMultiplier() - 1.0f) < 0.01f, a_delta);
                 UpdateAtmosphere();
@@ -1364,6 +1507,7 @@ namespace Hooks
         attackPressed = false;
         watchSwing = false;
         delayedMelee = {};
+        watch = {};
         {
             const std::scoped_lock guard(projectileScanLock);
             projectileScans.clear();

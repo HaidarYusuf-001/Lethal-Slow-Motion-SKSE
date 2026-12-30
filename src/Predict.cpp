@@ -101,6 +101,14 @@ namespace Predict
 		return damage;
 	}
 
+	bool EngineSaysKill(RE::PlayerCharacter* a_player, RE::Actor* a_target)
+	{
+		// Actor::WouldAttackKill, declared here so any CommonLibSSE-NG version builds.
+		using func_t = bool(RE::Actor*, RE::Actor*);
+		static REL::Relocation<func_t> func{ RELOCATION_ID(37606, 38559) };
+		return a_player && a_target && func(a_player, a_target);
+	}
+
 	float Arrow(RE::PlayerCharacter* a_player, RE::Actor* a_target, float a_launchDamage)
 	{
 		// Conservative: sneak/critical/enchantment bonuses are ignored.

@@ -6,6 +6,19 @@ This document records the changes from the initial source project, the Visual St
 
 ---
 
+# 0.13.0 — Killmove test for melee, camera that reads the room
+
+- Melee: kills are decided by `Actor::WouldAttackKill`, the test behind the killmove condition `ShouldAttackKill`. Right hand and two-handed attacks; left hand keeps the estimate.
+- Melee: each predicted blow is measured. Real damage that falls short lowers later estimates and can veto the engine's answer. Logged as `[Outcome]`.
+- Fixed: a slow motion started by the attack button could time out just before contact (seen in the log).
+- Melee: a kill that was not predicted starts slow motion at the kill.
+- Optional, off: a predicted blow that lands and leaves the enemy alive kills it anyway.
+- Camera: shots are rated for walls, void below, clearance around the lens, visible fighters and objects covering the picture; more and tighter angles; re-checked while running; no shot if none works.
+- Fixed: a ray that touched the player counted as clear, so the camera could end up behind a wall.
+- Shot picker and calibration tested on Linux; sources type-checked with Clang. Not compiled with MSVC, not tested in game.
+
+---
+
 # 0.12.0 — Camera hook, on-hit kills, letterbox
 
 - Cinematic camera: the old hook was never called by the game. The camera update call is now redirected, and the debug log says which shot was used or why none was.

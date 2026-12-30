@@ -223,6 +223,14 @@ namespace
         }
 
         if (Header("Kill prediction accuracy", "Adjust these if slow motion triggers on hits that do not kill, or misses hits that do.")) {
+            Checkbox("Melee: ask the game (killmove test)", c.engineKillCheck,
+                "Uses the same test the game uses to start killmoves. 'Damage needed' and the melee HP threshold are then not used for right hand and two-handed attacks. It counts weapon damage only.");
+            Checkbox("Melee: learn from real hits", c.learnFromHits,
+                "Measures what your hits really do and rejects predictions that have been running too high. Kept until you close the game.");
+            Checkbox("Melee: slow down at unpredicted kills", c.slowOnMissedKill,
+                "If a swing kills without having been predicted, slow motion starts at that moment. Needs custom combat support.");
+            Checkbox("Melee: make predicted hits kill", c.guaranteeKill,
+                "Off by default: changes combat. If a predicted blow lands and the enemy survives, it dies anyway, like in a killmove. Misses and blocks do not kill.");
             const char* margin =
                 "How much estimated damage counts as deadly, compared with the enemy's current health.\n1.00x = damage must equal their health. Higher = fewer false triggers. Lower = fewer missed kills.";
             SliderFloat("Melee: damage needed (x enemy HP)", c.safetyMargin, 0.5f, 2.0f, "%.2fx", margin);

@@ -1,6 +1,7 @@
 #include "Cinematic.h"
 
 #include "CameraShots.h"
+#include "ShotPicker.h"
 #include "Sequence.h"
 #include "Settings.h"
 #include "SlowMo.h"
@@ -22,7 +23,10 @@ namespace Cinematic
             Stage             stage{ Stage::kOff };
             std::uint32_t     serial{ 0 };  // which slow motion this belongs to
             std::uint32_t     reported{ 0 };
-            int               angle{ 0 };
+            int               angle{ 0 };  // side of the follow shot
+            int               bad{ 0 };    // failed re-checks in a row
+            bool              repicked{ false };
+            Clock::time_point checked{};
             Shots::Shot       shot{};
             Vec               direction{ 0, 1, 0 };  // last flight direction of the projectile
             float             normalFov{ 0.0f };     // 0 = not overridden
@@ -47,72 +51,127 @@ namespace Cinematic
             return From(a_actor->GetPosition()) + Vec{ 0, 0, a_actor->GetHeight() * 0.65f };
         }
 
-        // How much of the line from the subject to the camera is free, 0..1.
-        float Free(Vec a_from, Vec a_to, RE::Actor* a_target)
+        // Share of the line that is free of the world. Actors are skipped here;
+        // ShotPicker tests them as bodies.
+        float Cast(Vec a_from, Vec a_to, RE::COL_LAYER a_layer)
         {
             auto* tes = RE::TES::GetSingleton();
             auto* player = RE::PlayerCharacter::GetSingleton();
+            const float length = Shots::Length(a_to - a_from);
             if (!tes || !player) {
                 return 0.0f;
             }
-            const float scale = RE::bhkWorld::GetWorldScale();
-            RE::bhkPickData pick;
-            pick.rayInput.from = RE::hkVector4(To(a_from) * scale);
-            pick.rayInput.to = RE::hkVector4(To(a_to) * scale);
-            RE::CFilter filter;
-            player->GetCollisionFilterInfo(filter);
-            filter.SetCollisionLayer(RE::COL_LAYER::kLOS);
-            pick.rayInput.filterInfo = filter;
-            tes->Pick(pick);
-            if (!pick.rayOutput.HasHit()) {
+            if (length < 1.0f) {
                 return 1.0f;
             }
-            if (pick.rayOutput.rootCollidable) {
-                auto* ref = RE::TESHavokUtilities::FindCollidableRef(*pick.rayOutput.rootCollidable);
-                if (ref && (ref == player || ref == a_target)) {
+            const float scale = RE::bhkWorld::GetWorldScale();
+            RE::CFilter filter;
+            player->GetCollisionFilterInfo(filter);
+            filter.SetCollisionLayer(a_layer);
+
+            Vec start = a_from;
+            for (int skipped = 0; skipped < 4; ++skipped) {
+                RE::bhkPickData pick;
+                pick.rayInput.from = RE::hkVector4(To(start) * scale);
+                pick.rayInput.to = RE::hkVector4(To(a_to) * scale);
+                pick.rayInput.filterInfo = filter;
+                tes->Pick(pick);
+                if (!pick.rayOutput.HasHit()) {
+                    return 1.0f;
+                }
+                const Vec hit = Shots::Lerp(start, a_to, pick.rayOutput.hitFraction);
+                auto* ref = pick.rayOutput.rootCollidable ?
+                    RE::TESHavokUtilities::FindCollidableRef(*pick.rayOutput.rootCollidable) : nullptr;
+                if (!ref || !ref->As<RE::Actor>()) {
+                    return Shots::Length(hit - a_from) / length;
+                }
+                // An actor: go on from just past it.
+                start = hit + Shots::Unit(a_to - start) * 20.0f;
+                if (Shots::Length(start - a_from) >= length) {
                     return 1.0f;
                 }
             }
-            return pick.rayOutput.hitFraction;
+            return 1.0f;
         }
 
-        // Pulls a camera toward its subject until nothing is in between.
-        bool Fit(Shots::Shot& a_shot, RE::Actor* a_target, float a_minimum)
+        // What blocks the game's own camera, and what blocks sight.
+        float World(Vec a_from, Vec a_to)
         {
-            const float free = Free(a_shot.focus, a_shot.position, a_target);
-            if (free >= 1.0f) {
-                return true;
+            const float camera = Cast(a_from, a_to, RE::COL_LAYER::kCameraPick);
+            return camera < 1.0f ? camera : Cast(a_from, a_to, RE::COL_LAYER::kLOS);
+        }
+
+        Shots::Body BodyOf(RE::Actor* a_actor)
+        {
+            const float width = a_actor->GetBoundMax().x - a_actor->GetBoundMin().x;
+            return { From(a_actor->GetPosition()), std::max(a_actor->GetHeight(), 60.0f),
+                std::clamp(width * 0.4f * a_actor->GetScale(), 20.0f, 120.0f) };
+        }
+
+        Shots::Scene SceneOf(RE::Actor* a_target, bool a_needPlayer)
+        {
+            auto* player = RE::PlayerCharacter::GetSingleton();
+            Shots::Scene scene;
+            scene.player = BodyOf(player);
+            scene.target = BodyOf(a_target);
+            scene.needPlayer = a_needPlayer;
+            if (auto* lists = RE::ProcessLists::GetSingleton()) {
+                for (auto& handle : lists->highActorHandles) {
+                    const auto ptr = handle.get();
+                    auto* actor = ptr.get();
+                    if (!actor || actor == player || actor == a_target || !actor->Is3DLoaded() || actor->IsDead()) {
+                        continue;
+                    }
+                    const auto body = BodyOf(actor);
+                    if (Shots::Length(body.feet - scene.target.feet) < 600.0f) {
+                        scene.others.push_back(body);
+                    }
+                }
             }
-            const float length = Shots::Length(a_shot.position - a_shot.focus);
-            const float allowed = length * free - 16.0f;
-            if (allowed < a_minimum) {
+            return scene;
+        }
+
+        bool Accept(const Shots::Choice& a_choice)
+        {
+            if (!a_choice.found) {
+                if (Settings::current.debugLog) {
+                    std::string why;
+                    for (std::size_t i = 1; i < a_choice.faults.size(); ++i) {
+                        if (a_choice.faults[i] > 0) {
+                            why += std::string(" ") + Shots::kFaultNames[i] + "=" + std::to_string(a_choice.faults[i]);
+                        }
+                    }
+                    logger::info("[Cinematic] no usable angle here:{}", why);
+                }
                 return false;
             }
-            a_shot.position = Shots::Lerp(a_shot.focus, a_shot.position, allowed / length);
+            state.shot = a_choice.shot;
+            state.bad = 0;
+            state.checked = Clock::now();
             return true;
         }
 
-        template <class TMake>
-        bool Choose(TMake a_make, RE::Actor* a_target)
+        bool ChooseMelee(RE::Actor* a_target)
         {
-            // Prefer a fully clear angle, then accept a closer one.
-            for (int attempt = 0; attempt < Shots::kMeleeTries; ++attempt) {
-                const auto shot = a_make(attempt);
-                if (Free(shot.focus, shot.position, a_target) >= 1.0f) {
-                    state.shot = shot;
-                    state.angle = attempt;
-                    return true;
+            const Vec self = Chest(RE::PlayerCharacter::GetSingleton());
+            const Vec chest = Chest(a_target);
+            return Accept(Shots::Pick(Shots::kMeleeAngles,
+                [&](float a_angle) { return Shots::Melee(self, chest, a_angle); }, SceneOf(a_target, true), World));
+        }
+
+        // The follow camera only needs room around itself and a line to the projectile.
+        bool FollowFits(Vec a_projectile, Vec a_camera)
+        {
+            if (World(a_projectile, a_camera) < 1.0f || World(a_camera, a_projectile) < 1.0f ||
+                World(a_camera, a_camera - Vec{ 0, 0, 1500.0f }) >= 1.0f) {
+                return false;
+            }
+            for (const Vec side : { Vec{ 24, 0, 0 }, Vec{ -24, 0, 0 }, Vec{ 0, 24, 0 }, Vec{ 0, -24, 0 }, Vec{ 0, 0, 24 } }) {
+                if (World(a_camera, a_camera + side) < 1.0f) {
+                    return false;
                 }
             }
-            for (int attempt = 0; attempt < Shots::kMeleeTries; ++attempt) {
-                auto shot = a_make(attempt);
-                if (Fit(shot, a_target, 120.0f)) {
-                    state.shot = shot;
-                    state.angle = attempt;
-                    return true;
-                }
-            }
-            return false;
+            return true;
         }
 
         bool Allowed(RE::PlayerCamera* a_camera, RE::PlayerCharacter* a_player)
@@ -138,7 +197,9 @@ namespace Cinematic
         {
             const Vec chest = Chest(a_target);
             const Vec direction = state.direction;
-            if (!Choose([&](int a_try) { return Shots::Impact(chest, direction, a_try); }, a_target)) {
+            if (!Accept(Shots::Pick(Shots::kImpactAngles,
+                    [&](float a_angle) { return Shots::Impact(chest, direction, a_angle); },
+                    SceneOf(a_target, false), World))) {
                 return false;
             }
             state.stage = Stage::kImpact;
@@ -185,6 +246,8 @@ namespace Cinematic
                 state.serial = info.serial;
                 state.started = state.last = now;
                 state.stage = Stage::kRefused;
+                state.repicked = false;
+                state.angle = 0;
                 std::uniform_real_distribution<float> roll(0.0f, 1.0f);
                 if (roll(rng) >= Settings::current.cameraChance) {
                     Report(info.serial, "no shot: camera chance");
@@ -193,7 +256,7 @@ namespace Cinematic
                 const Vec self = Chest(player);
                 state.direction = Shots::Flat(chest - self);
                 if (info.category == Settings::Category::kMeleeThirdPerson) {
-                    if (Choose([&](int a_try) { return Shots::Melee(self, chest, a_try); }, target)) {
+                    if (ChooseMelee(target)) {
                         state.stage = Stage::kMelee;
                     }
                 } else if (projectile && !info.impact && Shots::Length(chest - From(projectile->GetPosition())) > 450.0f) {
@@ -204,7 +267,7 @@ namespace Cinematic
                 }
                 Report(info.serial, state.stage == Stage::kMelee ? "melee shot" :
                     state.stage == Stage::kFollow ? "follow shot" :
-                    state.stage == Stage::kImpact ? "impact shot" : "no shot: every angle is blocked");
+                    state.stage == Stage::kImpact ? "impact shot" : "no shot: keeping your own camera");
             }
             if (state.stage == Stage::kRefused) {
                 return false;
@@ -225,14 +288,15 @@ namespace Cinematic
                     cut = Shots::Length(chest - at) < Shots::CutDistance(velocity.Length(), info.speed);
                     if (!cut) {
                         auto shot = Shots::Follow(at, state.direction, state.angle);
-                        if (Free(at, shot.position, target) < 1.0f) {
+                        if (!FollowFits(at, shot.position)) {
                             state.angle ^= 1;
                             shot = Shots::Follow(at, state.direction, state.angle);
-                            const float free = Free(at, shot.position, target);
-                            shot.position = Shots::Lerp(at, shot.position, std::max(free - 0.1f, 0.25f));
                         }
-                        state.shot = shot;
-                        return true;
+                        if (FollowFits(at, shot.position)) {
+                            state.shot = shot;
+                            return true;
+                        }
+                        // Too tight to follow: go to the victim now.
                     }
                 }
                 if (!StartImpact(target)) {
@@ -244,6 +308,24 @@ namespace Cinematic
             // Static camera: it stays put and only turns, gently, to keep the victim framed.
             const Vec subject = state.stage == Stage::kMelee ? Shots::Lerp(Chest(player), chest, 0.6f) : chest;
             state.shot.focus = Shots::Lerp(state.shot.focus, subject, std::min(delta * 5.0f, 1.0f));
+
+            // Fighters move and things fall in the way: check the shot as it runs.
+            // Not once the victim is dead; a falling body must not cause a cut.
+            if (!info.killSeen && !target->IsDead() && now - state.checked > std::chrono::milliseconds(120)) {
+                state.checked = now;
+                const bool melee = state.stage == Stage::kMelee;
+                const auto rating = Shots::Rate(state.shot, SceneOf(target, melee), World, 0.35f, 0.45f);
+                state.bad = rating.Ok() ? 0 : state.bad + 1;
+                if (state.bad >= 2) {
+                    // One new angle at most; otherwise give the camera back.
+                    const bool again = !state.repicked && (melee ? ChooseMelee(target) : StartImpact(target));
+                    state.repicked = true;
+                    if (!again) {
+                        state.stage = Stage::kRefused;
+                        return false;
+                    }
+                }
+            }
             return true;
         }
 

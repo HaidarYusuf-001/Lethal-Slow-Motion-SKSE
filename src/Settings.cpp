@@ -160,6 +160,10 @@ namespace Settings
             else if (key == "bNoSlowMoDuringKillmoves") c.skipSequences = v != 0.0f;
             else if (key == "bCustomCombatSupport") c.customCombatSupport = v != 0.0f;
             else if (key == "bFreeflowSyncAnimations") c.syncFreeflow = v != 0.0f;
+            else if (key == "bEngineKillCheck") c.engineKillCheck = v != 0.0f;
+            else if (key == "bLearnFromHits") c.learnFromHits = v != 0.0f;
+            else if (key == "bSlowOnUnpredictedKill") c.slowOnMissedKill = v != 0.0f;
+            else if (key == "bGuaranteeKill") c.guaranteeKill = v != 0.0f;
             else if (key == "bFreeflowDamageRules") c.freeflowDamageRules = v != 0.0f;
             else if (key == "fFocusBoost") c.focusBoost = std::clamp(v, 0.0f, 2.0f);
             else if (key == "bCinematicCamera") c.cinematicCamera = v != 0.0f;
@@ -269,7 +273,11 @@ namespace Settings
                  << "bEnableBeam=" << c.enableBeam << '\n'
                  << "bOnlyHostile=" << c.onlyHostile << '\n'
                  << "bDebugLog=" << c.debugLog << '\n'
-                 << "bDifficultyOnMelee=" << c.difficultyOnMelee << "\n\n";
+                 << "bDifficultyOnMelee=" << c.difficultyOnMelee << '\n'
+                 << "bEngineKillCheck=" << c.engineKillCheck << '\n'
+                 << "bLearnFromHits=" << c.learnFromHits << '\n'
+                 << "bSlowOnUnpredictedKill=" << c.slowOnMissedKill << '\n'
+                 << "bGuaranteeKill=" << c.guaranteeKill << "\n\n";
 
             file << "[Compatibility]\n"
                  << "bNoSlowMoDuringKillmoves=" << c.skipSequences << '\n'
