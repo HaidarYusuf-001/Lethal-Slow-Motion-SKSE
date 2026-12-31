@@ -1,12 +1,12 @@
-# LethalSlowMo v0.14.0 (VS2026)
+# LethalSlowMo v0.16.0 (VS2026)
 
 Native SKSE plugin for Skyrim SE/AE. It predicts whether a player melee attack or player-owned arrow/magic projectile is likely to kill a hostile target, then applies cinematic global slow motion.
 
 ## What changed in this build
 
-- Melee slow motion waits for the blade, in game time; damage over time no longer ends it.
 - Freeflow's damage multipliers count on every melee prediction.
-- The camera frames whole bodies of any size and stands still in tight interiors.
+- Damage over time no longer starts a slow motion of its own or cuts one short.
+- One camera shot per slow motion; crowds get a wider shot.
 
 ## Tests
 
@@ -14,6 +14,7 @@ Native SKSE plugin for Skyrim SE/AE. It predicts whether a player melee attack o
 
 ```
 g++ -std=c++23 -Isrc tests/shots.cpp -o shots && ./shots
+g++ -std=c++23 -Isrc tests/speed.cpp -o speed && ./speed
 ```
 
 With Freeflow Combat, the kill is predicted when the attack button is pressed (third person HP threshold and start delay apply). Keyboard-rebound power attack keys set inside Freeflow Combat are not seen; those kills start at contact.

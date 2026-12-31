@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 4.2)
-project(LethalSlowMo VERSION 0.14.0 LANGUAGES CXX)
+project(LethalSlowMo VERSION 0.16.0 LANGUAGES CXX)
 
 # One DLL for SE 1.5.97 + AE 1.6.x/1.7.x. VR is not included.
 set(BUILD_TESTS OFF CACHE BOOL "" FORCE)

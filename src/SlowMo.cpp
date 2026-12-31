@@ -3,6 +3,7 @@
 #include "FreeflowSync.h"
 #include "Sequence.h"
 #include "Settings.h"
+#include "SpeedCurve.h"
 
 namespace SlowMo
 {
@@ -20,6 +21,15 @@ namespace SlowMo
             bool              contact{ false };
             bool              deadSeen{ false };   // died before the blow or projectile arrived
             Clock::time_point startedAt{};
+            float             slow{ 1.0f };        // the profile's speed: the slowest point
+            bool              dynamic{ false };
+            float             gameElapsed{ 0.0f };
+            float             expected{ 0.0f };    // game seconds until the blow or impact
+            bool              releasing{ false };  // easing back to normal speed
+            float             releaseFrom{ 1.0f };
+            const char*       reason{ "" };
+            Clock::time_point releaseAt{};
+            Clock::time_point stepped{};
             float             tail{ 0.8f };
             std::uintptr_t    projectileToken{ 0 };
             RE::ActorHandle   target{};
@@ -68,6 +78,18 @@ namespace SlowMo
             if (auto* timer = RE::BSTimer::GetSingleton()) {
                 timer->SetGlobalTimeMultiplier(a_multiplier, true);
             }
+        }
+
+        // Changes the running speed, unless another plugin has taken it over.
+        void Drive(float a_speed)
+        {
+            if (std::abs(a_speed - state.applied) < 0.001f ||
+                !Near(RE::BSTimer::QGlobalTimeMultiplier(), state.applied)) {
+                return;
+            }
+            state.applied = a_speed;
+            FreeflowSync::Apply(a_speed);
+            SetTime(a_speed);
         }
 
         void StopLocked(const char* a_reason)
@@ -156,7 +178,12 @@ namespace SlowMo
         state.projectile = {};
         state.killSeen = false;
         state.projectileImpactSeen = false;
-        state.applied = profile.timeMultiplier;
+        state.slow = profile.timeMultiplier;
+        state.dynamic = cfg.dynamicSpeed;
+        // With the curve the game still runs at 1.0 here; Update eases it in.
+        state.applied = state.dynamic ? 1.0f : state.slow;
+        state.gameElapsed = 0.0f;
+        state.releasing = false;
         state.tail = profile.tail;
         state.projectileToken = a_projectileToken;
         state.target = a_target->GetHandle();
@@ -183,8 +210,13 @@ namespace SlowMo
             std::min(cfg.meleeContactWait / std::max(profile.timeMultiplier, 0.05f), 25.0f) :
             std::max(waitSeconds, a_minWaitSeconds);
         state.endAt = state.startedAt + Seconds(wait);
-        FreeflowSync::Apply(state.applied);
-        SetTime(state.applied);
+        state.stepped = state.startedAt;
+        // A kill that already happened has nothing to approach.
+        state.expected = a_awaitBlow ? blowTime : a_projectileToken != 0 ? a_estimatedImpactGameSeconds : 0.0f;
+        if (!state.dynamic) {
+            FreeflowSync::Apply(state.applied);
+            SetTime(state.applied);
+        }
 
         if (cfg.debugLog) {
             logger::info("slow-mo: kind={} target={:08X} predicted={:.1f} HP={:.1f} ETA(game)={:.2f}s wait(real)={:.2f}s",
@@ -196,11 +228,11 @@ namespace SlowMo
     void Contact()
     {
         const std::scoped_lock guard(lock);
-        if (!state.active || state.contact) {
+        if (!state.active || state.contact || state.releasing) {
             return;
         }
         state.contact = true;
-        const float took = std::chrono::duration<float>(Clock::now() - state.startedAt).count() * state.applied;
+        const float took = state.gameElapsed;
         if (state.awaitBlow) {
             blowTime = std::clamp(blowTime * 0.7f + took * 0.3f, 0.2f, 2.5f);
         }
@@ -216,7 +248,7 @@ namespace SlowMo
     {
         const std::scoped_lock guard(lock);
         if (state.active && !state.killSeen) {
-            state.endAt = std::min(state.endAt, Clock::now() + Seconds(a_gameSeconds / std::max(state.applied, 0.05f)));
+            state.endAt = std::min(state.endAt, Clock::now() + Seconds(a_gameSeconds / std::max(state.slow, 0.05f)));
         }
     }
 
@@ -224,7 +256,7 @@ namespace SlowMo
     {
         const std::scoped_lock guard(lock);
         if (state.active) {
-            state.endAt = std::max(state.endAt, Clock::now() + Seconds(a_gameSeconds / std::max(state.applied, 0.05f)));
+            state.endAt = std::max(state.endAt, Clock::now() + Seconds(a_gameSeconds / std::max(state.slow, 0.05f)));
         }
     }
 
@@ -279,6 +311,32 @@ namespace SlowMo
             StopLocked("killmove/execution started");
             return;
         }
+        const float delta = std::clamp(std::chrono::duration<float>(now - state.stepped).count(), 0.0f, 0.1f);
+        state.stepped = now;
+        state.gameElapsed += delta * state.applied;
+
+        if (state.releasing) {
+            const float t = std::chrono::duration<float>(now - state.releaseAt).count() /
+                std::max(Settings::current.dynamicRampOut, 0.01f);
+            Drive(SpeedCurve::Release(state.releaseFrom, t));
+            if (t >= 1.0f) {
+                StopLocked(state.reason);
+            }
+            return;
+        }
+        if (state.dynamic) {
+            const auto& cfg = Settings::current;
+            const bool hit = state.contact || state.projectileImpactSeen || state.killSeen;
+            const float progress = hit || state.expected <= 0.0f ? 1.0f : state.gameElapsed / state.expected;
+            const float real = std::chrono::duration<float>(now - state.startedAt).count();
+            const float target = SpeedCurve::Target(
+                { state.slow,
+                    state.category == Settings::Category::kRanged || state.category == Settings::Category::kMagic ?
+                        cfg.dynamicStartSpeedRanged : cfg.dynamicStartSpeed,
+                    cfg.dynamicRampIn, cfg.dynamicCurve }, real, progress);
+            // The ease-in is followed exactly; after it, changes are rate limited.
+            Drive(real < cfg.dynamicRampIn ? target : SpeedCurve::Approach(state.applied, target, delta));
+        }
         // Every frame, in case Freeflow read the speed before it had changed.
         if (Near(RE::BSTimer::QGlobalTimeMultiplier(), state.applied)) {
             FreeflowSync::Apply(state.applied);
@@ -291,14 +349,14 @@ namespace SlowMo
                     // slow until the swing would have landed.
                     if (!state.deadSeen) {
                         state.deadSeen = true;
-                        const auto due = state.startedAt + Seconds(blowTime * 1.25f / std::max(state.applied, 0.05f));
+                        const auto due = now + Seconds(std::max(blowTime * 1.5f - state.gameElapsed, 1.0f) / std::max(state.slow, 0.05f));
                         state.endAt = std::max(due, now) + Seconds(state.tail);
                     }
                 } else if (state.projectileToken != 0 && !state.projectileImpactSeen) {
                     // The same while the arrow or spell is still flying.
                     if (!state.deadSeen) {
                         state.deadSeen = true;
-                        state.endAt = std::min(state.endAt, now + Seconds(1.5f / std::max(state.applied, 0.05f)));
+                        state.endAt = std::min(state.endAt, now + Seconds(1.5f / std::max(state.slow, 0.05f)));
                     }
                 } else {
                     state.killSeen = true;
@@ -307,15 +365,20 @@ namespace SlowMo
             }
         }
 
-        if (now >= state.endAt) {
-            if (state.deadSeen && !state.killSeen) {
-                StopLocked("target died, no blow seen");
-            } else if (state.killSeen) {
-                StopLocked("HIT, target died");
-            } else if (state.projectileImpactSeen) {
-                StopLocked("PROJECTILE IMPACT, target still alive");
+        // Never a flash: whatever ends it, it lasts long enough to be seen.
+        constexpr float kShortest = 1.2f;  // real seconds
+        if (now >= state.endAt && now - state.startedAt >= Seconds(kShortest)) {
+            const char* reason = state.deadSeen && !state.killSeen ? "target died, no blow seen" :
+                state.killSeen             ? "HIT, target died" :
+                state.projectileImpactSeen ? "PROJECTILE IMPACT, target still alive" :
+                                             "MISS/TIMEOUT, target still alive";
+            if (state.dynamic && Settings::current.dynamicRampOut > 0.0f) {
+                state.releasing = true;
+                state.releaseFrom = state.applied;
+                state.releaseAt = now;
+                state.reason = reason;
             } else {
-                StopLocked("MISS/TIMEOUT, target still alive");
+                StopLocked(reason);
             }
         }
     }

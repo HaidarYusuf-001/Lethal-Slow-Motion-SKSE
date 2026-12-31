@@ -87,6 +87,19 @@ namespace Settings
         bool  slowOnMissedKill{ true };  // start at the kill if the swing was not predicted
         bool  guaranteeKill{ false };    // finish a survivor of a predicted blow, like a killmove
 
+        // Changing game speed (optional). A profile's speed is the slowest point.
+        bool  dynamicSpeed{ false };
+        float dynamicStartSpeed{ 0.60f };        // melee
+        float dynamicStartSpeedRanged{ 0.25f };  // arrows and magic
+        float dynamicRampIn{ 0.15f };   // real seconds from normal speed
+        float dynamicRampOut{ 0.35f };  // real seconds back to normal speed
+        float dynamicCurve{ 1.5f };     // above 1: stays faster longer
+
+        // Close-ups and first person melee
+        float cameraCloseUps{ 0.5f };          // share of melee shots that end close on the blow
+        bool  letterboxFirstPerson{ true };    // letterbox also in first person melee
+        bool  hideHudFirstPerson{ true };
+
         // Camera and sound extras
         bool  cameraFollow{ false };       // ride behind arrows and spells (cannot show full bodies)
         float magicOthersQuiet{ 0.92f };   // magic: how much everything but the spell is turned down, 0 = off

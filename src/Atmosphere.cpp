@@ -393,8 +393,10 @@ namespace Atmosphere
         mutedVolume.store(a_sounds ? 1.0f - soft * 0.99f : 1.0f, std::memory_order_relaxed);
         focusVolume.store(a_sounds ? 1.0f + soft * cfg.focusBoost : 1.0f, std::memory_order_relaxed);
         darkness.store(cfg.darkEdges ? soft * cfg.edgeStrength : 0.0f, std::memory_order_relaxed);
-        bars.store(cfg.letterbox ? soft * cfg.letterboxSize : 0.0f, std::memory_order_relaxed);
-        SetHudHidden(a_slow && cfg.hideHud);
+        const bool firstPerson = a_category == Settings::Category::kMeleeFirstPerson;
+        const bool letterbox = cfg.letterbox && (!firstPerson || cfg.letterboxFirstPerson);
+        bars.store(letterbox ? soft * cfg.letterboxSize : 0.0f, std::memory_order_relaxed);
+        SetHudHidden(a_slow && cfg.hideHud && (!firstPerson || cfg.hideHudFirstPerson));
     }
 
     void AddFocus(const std::vector<std::uint64_t>& a_files)

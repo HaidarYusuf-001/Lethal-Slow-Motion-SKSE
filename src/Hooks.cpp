@@ -22,6 +22,8 @@ namespace Hooks
         std::atomic_bool meleePending{ false };
         // Time of the last weapon swing animation event (steady clock ticks).
         std::atomic<Clock::rep> lastSwingEvent{ 0 };
+        std::atomic<Clock::rep> lastWeaponSwing{ 0 };  // the contact part of a swing
+        std::atomic<Clock::rep> lastAttackPress{ 0 };
         // Last frame the player was in the swing attack state.
         std::atomic<Clock::rep> lastSwingState{ 0 };
 
@@ -194,6 +196,9 @@ namespace Hooks
         };
 
         Settings::Category ConfirmedCategory(RE::Actor* a_victim);
+        // false: a damage-over-time death that must not start a slow motion of
+        // its own. A melee one with a swing on the way is started here instead.
+        bool KilledByTheBlow(RE::Actor* a_victim, Settings::Category a_category);
 
         // Called from the main thread (PlayerCharacter::Update).
         void ProcessPendingKills()
@@ -211,7 +216,7 @@ namespace Hooks
                 auto* target = ptr.get();
                 if (target && (target->IsDead() || Predict::Health(target) <= 0.0f)) {
                     const auto category = ConfirmedCategory(target);
-                    if (!SlowMo::WasRejected(target) &&
+                    if (!SlowMo::WasRejected(target) && KilledByTheBlow(target, category) &&
                         SlowMo::Start(category, target, 0.0f, Predict::Health(target)) &&
                         Settings::current.debugLog) {
                         logger::info("[MagicImpact] kill confirmed target={:08X}{}", target->GetFormID(),
@@ -279,11 +284,12 @@ namespace Hooks
             }
         };
 
-        bool HitRecently(const std::unordered_map<RE::FormID, Clock::time_point>& a_hits, RE::Actor* a_victim)
+        bool HitRecently(const std::unordered_map<RE::FormID, Clock::time_point>& a_hits, RE::Actor* a_victim,
+            std::chrono::milliseconds a_within = std::chrono::milliseconds(600))
         {
             const std::scoped_lock guard(pendingLock);
             const auto it = a_hits.find(a_victim->GetFormID());
-            return it != a_hits.end() && Clock::now() - it->second < std::chrono::milliseconds(600);
+            return it != a_hits.end() && Clock::now() - it->second < a_within;
         }
 
         bool HitByWeapon(RE::Actor* a_victim) { return HitRecently(weaponHits, a_victim); }
@@ -381,7 +387,11 @@ namespace Hooks
                 return;
             }
             if (watch.landed == Clock::time_point{}) {
-                if (HitSince(target, watch.started)) {
+                // A body that damage over time already killed may take no hit:
+                // the swing event tells that the blade is there.
+                const bool swung = target->IsDead() && Clock::time_point(Clock::duration(lastWeaponSwing.load())) >=
+                    watch.started - std::chrono::milliseconds(150);
+                if (HitSince(target, watch.started) || swung) {
                     watch.landed = now;
                     if (ours) {
                         SlowMo::Contact();
@@ -536,6 +546,9 @@ namespace Hooks
             bool  byRules{ false };  // Freeflow's finishing floor
         };
         Swing FreeflowSwing(RE::PlayerCharacter* a_player, RE::Actor* a_target, bool a_heavy, float a_threshold);
+        // Freeflow scales every melee hit of the player, in any view and also
+        // swings it does not animate itself.
+        Swing Assess(RE::Actor* a_target, float a_damage, bool a_critical, bool a_heavy, float a_threshold);
         bool  FreeflowDrives(RE::PlayerCharacter* a_player);
 
         bool Deadly(RE::Actor* a_target, float a_damage, bool a_critical, float a_threshold)
@@ -611,8 +624,11 @@ namespace Hooks
                     swing = FreeflowSwing(a_player, target, power || swingHeavy, threshold);
                 } else {
                     bool critical = false;
-                    swing.damage = Predict::Melee(a_player, target, entry, attack->IsLeftAttack(), critical);
-                    swing.lethal = Deadly(target, swing.damage, critical, threshold);
+                    const float damage = Predict::Melee(a_player, target, entry, attack->IsLeftAttack(), critical);
+                    // Freeflow counts a blow as heavy only for its own swings.
+                    const bool heavy = swingHeavy && category != Settings::Category::kMeleeFirstPerson &&
+                        Clock::now() - Clock::time_point(Clock::duration(lastAttackPress.load())) < std::chrono::seconds(3);
+                    swing = Assess(target, damage, critical, heavy, threshold);
                 }
                 const float damage = swing.damage;
                 if (swing.lethal) {
@@ -620,7 +636,8 @@ namespace Hooks
                         return;
                     }
                     if (cfg.debugLog) {
-                        logger::info("swing predicted deadly: attack={} weapon={} event={} delay={:.2f}s",
+                        logger::info("swing predicted deadly: damage={:.1f} HP={:.1f} attack={} weapon={} event={} delay={:.2f}s",
+                            damage, Predict::Health(target),
                             Settings::kAttackTypeNames[type], Settings::kWeaponKindNames[kind], event, startDelay);
                     }
                     if (startDelay > 0.0f) {
@@ -1065,6 +1082,63 @@ namespace Hooks
         // ---------------- Hooks ----------------
 
         // Called from the main thread (PlayerCharacter::Update).
+        bool SwingOnTheWay(RE::PlayerCharacter* a_player)
+        {
+            const auto now = Clock::now();
+            const auto pressed = Clock::time_point(Clock::duration(lastAttackPress.load()));
+            const auto swung = Clock::time_point(Clock::duration(lastWeaponSwing.load()));
+            return a_player->AsActorState()->GetAttackState() != RE::ATTACK_STATE_ENUM::kNone ||
+                (now - pressed < std::chrono::milliseconds(2500) && swung < pressed);
+        }
+
+        bool HoldsMagic(RE::PlayerCharacter* a_player)
+        {
+            for (const bool left : { false, true }) {
+                auto* item = a_player->GetEquippedObject(left);
+                if (!item) {
+                    continue;
+                }
+                const auto* weapon = item->As<RE::TESObjectWEAP>();
+                if (item->Is(RE::FormType::Spell) || (weapon && weapon->IsStaff())) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        bool KilledByTheBlow(RE::Actor* a_victim, Settings::Category a_category)
+        {
+            using std::chrono::milliseconds;
+            auto* player = RE::PlayerCharacter::GetSingleton();
+            if (!player) {
+                return false;
+            }
+            if (a_category == Settings::Category::kRanged) {
+                return HitRecently(arrowHits, a_victim, milliseconds(200));
+            }
+            if (HitRecently(weaponHits, a_victim, milliseconds(200))) {
+                return true;  // the blow and the death came together
+            }
+            // No fresh hit. With a spell in hand this is a spell's own kill;
+            // on a victim the player struck lately it is burning or bleeding.
+            const bool melee = a_category != Settings::Category::kMagic ||
+                (!HoldsMagic(player) && HitRecently(weaponHits, a_victim, milliseconds(15000)));
+            if (!melee) {
+                return true;
+            }
+            // It beat the blade: slow down for the swing that is on the way.
+            const float apart = player->GetPosition().GetDistance(a_victim->GetPosition()) - BodyRadius(a_victim);
+            const auto category = MeleeCategory();
+            if (Settings::current.enableMelee && SwingOnTheWay(player) && apart < 250.0f &&
+                SlowMo::Start(category, a_victim, 0.0f, Predict::Health(a_victim), 0, 0.0f, 0.0f, true)) {
+                ArmWatch(a_victim, 0.0f);
+                if (Settings::current.debugLog) {
+                    logger::info("[DOT] {:08X} died before the blade: holding until the swing lands", a_victim->GetFormID());
+                }
+            }
+            return false;
+        }
+
         void ProcessMeleeKills()
         {
             std::vector<RE::ActorHandle> batch;
@@ -1076,7 +1150,8 @@ namespace Hooks
                 const auto ptr = handle.get();
                 auto* target = ptr.get();
                 // Burning or poison can kill during a swing; that is not this swing's kill.
-                if (!target || !HitByWeapon(target) || !SlowMo::CanStart() || SlowMo::WasRejected(target)) {
+                if (!target || !HitByWeapon(target) || !SlowMo::CanStart() || SlowMo::WasRejected(target) ||
+                    !KilledByTheBlow(target, MeleeCategory())) {
                     continue;
                 }
                 if (SlowMo::Start(MeleeCategory(), target, 0.0f, Predict::Health(target)) &&
@@ -1261,13 +1336,12 @@ namespace Hooks
             return info;
         }
 
-        Swing FreeflowSwing(RE::PlayerCharacter* a_player, RE::Actor* a_target, bool a_heavy, float a_threshold)
+        Swing Assess(RE::Actor* a_target, float a_damage, bool a_critical, bool a_heavy, float a_threshold)
         {
             const auto& cfg = Settings::current;
             Swing swing;
-            bool critical = false;
-            swing.damage = SwingDamage(a_player, a_target, a_heavy, critical);
-            const bool rules = cfg.freeflowDamageRules && FreeflowRules::values.lethality;
+            swing.damage = a_damage;
+            const bool rules = freeflowLoaded && cfg.freeflowDamageRules && FreeflowRules::values.lethality;
             if (rules) {
                 swing.damage = FreeflowRules::Scale(swing.damage, a_heavy);
                 const auto info = DescribeTarget(a_target);
@@ -1276,8 +1350,15 @@ namespace Hooks
             }
             // With damage scaled down, "below X % health" says nothing about a kill.
             const bool scaledDown = rules && FreeflowRules::values.all < 1.0f;
-            swing.lethal = swing.byRules || Deadly(a_target, swing.damage, critical, scaledDown ? 0.0f : a_threshold);
+            swing.lethal = swing.byRules || Deadly(a_target, swing.damage, a_critical, scaledDown ? 0.0f : a_threshold);
             return swing;
+        }
+
+        Swing FreeflowSwing(RE::PlayerCharacter* a_player, RE::Actor* a_target, bool a_heavy, float a_threshold)
+        {
+            bool critical = false;
+            const float damage = SwingDamage(a_player, a_target, a_heavy, critical);
+            return Assess(a_target, damage, critical, a_heavy, a_threshold);
         }
 
         bool FreeflowDrives(RE::PlayerCharacter* a_player)
@@ -1318,6 +1399,9 @@ namespace Hooks
         {
             const bool power = powerPressed.exchange(false);
             const bool light = attackPressed.exchange(false);
+            if (power || light) {
+                lastAttackPress = Clock::now().time_since_epoch().count();
+            }
             const auto& cfg = Settings::current;
             static Clock::time_point reread{};
             if (freeflowLoaded && Clock::now() >= reread) {  // its menu can change the multipliers at any time
@@ -1391,6 +1475,9 @@ namespace Hooks
                     if (a_event->tag == preHit || a_event->tag == swing || a_event->tag == leftSwing) {
                         meleePending = true;
                         lastSwingEvent = Clock::now().time_since_epoch().count();
+                        if (a_event->tag != preHit) {
+                            lastWeaponSwing = lastSwingEvent.load();
+                        }
                     }
                 }
                 return func(a_this, a_event, a_source);

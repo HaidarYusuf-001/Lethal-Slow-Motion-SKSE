@@ -160,6 +160,15 @@ namespace Settings
             else if (key == "bNoSlowMoDuringKillmoves") c.skipSequences = v != 0.0f;
             else if (key == "bCustomCombatSupport") c.customCombatSupport = v != 0.0f;
             else if (key == "bFreeflowSyncAnimations") c.syncFreeflow = v != 0.0f;
+            else if (key == "bDynamicSpeed") c.dynamicSpeed = v != 0.0f;
+            else if (key == "fDynamicStartSpeed") c.dynamicStartSpeed = std::clamp(v, 0.1f, 1.0f);
+            else if (key == "fDynamicStartSpeedRanged") c.dynamicStartSpeedRanged = std::clamp(v, 0.05f, 1.0f);
+            else if (key == "fDynamicRampIn") c.dynamicRampIn = std::clamp(v, 0.0f, 1.0f);
+            else if (key == "fDynamicRampOut") c.dynamicRampOut = std::clamp(v, 0.0f, 1.5f);
+            else if (key == "fDynamicCurve") c.dynamicCurve = std::clamp(v, 0.5f, 4.0f);
+            else if (key == "fCameraCloseUps") c.cameraCloseUps = std::clamp(v, 0.0f, 1.0f);
+            else if (key == "bLetterboxFirstPersonMelee") c.letterboxFirstPerson = v != 0.0f;
+            else if (key == "bHideHudFirstPersonMelee") c.hideHudFirstPerson = v != 0.0f;
             else if (key == "fMeleeContactWait") c.meleeContactWait = std::clamp(v, 1.0f, 6.0f);
             else if (key == "bCameraFollowProjectile") c.cameraFollow = v != 0.0f;
             else if (key == "fMagicOthersQuiet") c.magicOthersQuiet = std::clamp(v, 0.0f, 1.0f);
@@ -276,6 +285,15 @@ namespace Settings
                  << "bDebugLog=" << c.debugLog << '\n'
                  << "bDifficultyOnMelee=" << c.difficultyOnMelee << '\n'
                  << "fMeleeContactWait=" << c.meleeContactWait << '\n'
+                 << "bDynamicSpeed=" << c.dynamicSpeed << '\n'
+                 << "fDynamicStartSpeed=" << c.dynamicStartSpeed << '\n'
+                 << "fDynamicStartSpeedRanged=" << c.dynamicStartSpeedRanged << '\n'
+                 << "fDynamicRampIn=" << c.dynamicRampIn << '\n'
+                 << "fDynamicRampOut=" << c.dynamicRampOut << '\n'
+                 << "fDynamicCurve=" << c.dynamicCurve << '\n'
+                 << "fCameraCloseUps=" << c.cameraCloseUps << '\n'
+                 << "bLetterboxFirstPersonMelee=" << c.letterboxFirstPerson << '\n'
+                 << "bHideHudFirstPersonMelee=" << c.hideHudFirstPerson << '\n'
                  << "bCameraFollowProjectile=" << c.cameraFollow << '\n'
                  << "fMagicOthersQuiet=" << c.magicOthersQuiet << '\n'
                  << "bSlowOnUnpredictedKill=" << c.slowOnMissedKill << '\n'

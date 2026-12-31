@@ -31,6 +31,7 @@ namespace Shots
         Body              player;
         Body              target;
         std::vector<Body> others;              // bystanders that can get in the way
+        std::vector<Body> group;               // more enemies to keep in a full shot
         bool              needPlayer{ true };  // false: only the victim is framed
     };
 
@@ -61,6 +62,41 @@ namespace Shots
         { "close high", 30, 26, 70, 1.0f, 0.6f },
         { "close side", 80, 8, 72, 1.0f, 0.5f },
     } };
+
+    // What a shot must show: whole bodies, knees up, or the attacker's upper
+    // body and the spot the weapon hits.
+    enum class Framing { kFull, kUpper, kClose };
+
+    inline constexpr std::array<Style, 5> kCloseStyles{ {
+        { "close-up side", 82, 4, 48, 1.08f, 0.9f },
+        { "close-up over attacker", 30, 14, 55, 1.08f, 0.8f },
+        { "close-up on the face", 128, 2, 50, 1.08f, 0.9f },
+        { "close-up low impact", 62, -14, 62, 1.05f, 1.0f },
+        { "close-up from above", 55, 30, 52, 1.1f, 0.6f },
+    } };
+
+    // Where the weapon meets the victim: its near side, at the attacker's chest
+    // height, or as close to it as the victim reaches (dog, giant, dragon).
+    inline Vec ContactPoint(const Scene& a_scene)
+    {
+        const Body& t = a_scene.target;
+        const Vec gap = a_scene.player.feet - t.feet;
+        const Vec toward = Flat({ gap.x, gap.y, 0 });
+        // Never farther from the attacker than a weapon reaches, however wide
+        // the victim's bounds are (a dragon's wings).
+        const float apart = Length({ gap.x, gap.y, 0 });
+        const float reach = std::max(std::min(t.Radius() * 0.8f, apart * 0.5f), apart - 110.0f);
+        const float z = std::clamp(a_scene.player.feet.z + a_scene.player.height * 0.68f, t.feet.z + 10.0f,
+            t.feet.z + std::max(t.height - 5.0f, 11.0f));
+        return { t.feet.x + toward.x * reach, t.feet.y + toward.y * reach, z };
+    }
+
+    // Free space between the two bodies, on the ground.
+    inline float Gap(const Scene& a_scene)
+    {
+        const Vec d = a_scene.target.feet - a_scene.player.feet;
+        return Length({ d.x, d.y, 0 }) - a_scene.player.Radius() - a_scene.target.Radius();
+    }
 
     enum class Fault { kNone, kNoRoom, kAgainstWall, kOutside, kHidden, kCovered, kFrame, kCount };
     inline constexpr const char* kFaultNames[]{ "ok", "wall in between", "against a wall", "outside the room",
@@ -118,13 +154,27 @@ namespace Shots
 
     // Places the camera for a style: the closest distance at which every body is
     // completely in frame (a_full), or from the knees up (tight rooms).
-    inline bool Compose(const Style& a_style, float a_mirror, const Scene& a_scene, bool a_full, float a_bars, Shot& a_shot)
+    inline bool Compose(const Style& a_style, float a_mirror, const Scene& a_scene, Framing a_framing, float a_bars,
+        Shot& a_shot)
     {
         std::vector<Vec> points;
-        const float low = a_full ? 0.0f : 0.3f;
-        Corners(a_scene.target, low, 1.0f, points);
-        if (a_scene.needPlayer) {
-            Corners(a_scene.player, low, 1.0f, points);
+        const float low = a_framing == Framing::kFull ? 0.0f : 0.3f;
+        if (a_framing == Framing::kClose) {
+            Corners(a_scene.player, 0.55f, 1.02f, points);
+            const Vec hit = ContactPoint(a_scene);
+            for (const float side : { -26.0f, 26.0f }) {
+                points.push_back(hit + Vec{ side, 0, 0 });
+                points.push_back(hit + Vec{ 0, side, 0 });
+                points.push_back(hit + Vec{ 0, 0, side });
+            }
+        } else {
+            Corners(a_scene.target, low, 1.0f, points);
+            for (const Body& enemy : a_scene.group) {
+                Corners(enemy, low, 1.0f, points);
+            }
+            if (a_scene.needPlayer) {
+                Corners(a_scene.player, low, 1.0f, points);
+            }
         }
         Vec lo = points.front(), hi = points.front();
         for (const Vec p : points) {
@@ -143,7 +193,7 @@ namespace Shots
         for (int pass = 0; pass < 3; ++pass) {
             toCamera = flat * std::cos(elevation) + Vec{ 0, 0, std::sin(elevation) };
             const Basis view = LookAt(focus + toCamera * 100.0f, focus);
-            distance = a_full ? 190.0f : 150.0f;
+            distance = a_framing == Framing::kFull ? 190.0f : a_framing == Framing::kUpper ? 150.0f : 95.0f;
             for (const Vec p : points) {
                 const Vec   d = p - focus;
                 const float depth = Dot(d, view.forward);
@@ -183,7 +233,7 @@ namespace Shots
     // a_full: whole bodies must be in frame and visible. a_lenient: keeping a
     // running shot, so only real obstructions count.
     template <class Ray>
-    Rating Rate(const Shot& a_shot, const Scene& a_scene, Ray&& a_ray, bool a_full, float a_bars = 0.0f,
+    Rating Rate(const Shot& a_shot, const Scene& a_scene, Ray&& a_ray, Framing a_framing, float a_bars = 0.0f,
         bool a_lenient = false)
     {
         const Vec  eye = a_shot.position;
@@ -209,8 +259,9 @@ namespace Shots
         bool framed = true;
         const auto look = [&](const Body& a_body, const Body* a_otherFighter) {
             const float full[]{ 0.08f, 0.3f, 0.55f, 0.75f, 0.93f }, upper[]{ 0.55f, 0.75f, 0.93f };
-            const float* shares = a_full ? full : upper;
-            const int count = a_full ? 5 : 3;
+            const bool whole = a_framing == Framing::kFull;
+            const float* shares = whole ? full : upper;
+            const int count = whole ? 5 : 3;
             int here = 0;
             for (int i = 0; i < count; ++i) {
                 const Vec point = a_body.feet + Vec{ 0, 0, a_body.height * shares[i] };
@@ -233,7 +284,23 @@ namespace Shots
             }
             return here >= (a_lenient ? count / 2 : count - 1);
         };
-        const bool victim = look(a_scene.target, a_scene.needPlayer ? &a_scene.player : nullptr);
+        const bool close = a_framing == Framing::kClose;
+        const Vec hit = close ? ContactPoint(a_scene) : Vec{};
+        bool victim = true;
+        if (close) {
+            // The spot of the hit must be in the picture and not behind anyone.
+            // Looking at it through the victim or the attacker does not count.
+            ++total;
+            framed = Inside(a_shot, hit, a_bars);
+            victim = framed && a_ray(hit, eye) >= 1.0f && a_ray(eye, hit) >= 1.0f && !Crosses(eye, hit, a_scene.player);
+            for (const auto& other : a_scene.others) {
+                victim = victim && !Crosses(eye, hit, other);
+            }
+            visible += victim;
+        } else {
+            victim = look(a_scene.target, a_scene.needPlayer ? &a_scene.player : nullptr);
+        }
+        // From behind the victim's side of a close-up the victim may hide the attacker.
         const bool self = !a_scene.needPlayer || look(a_scene.player, &a_scene.target);
         const float seen = total ? static_cast<float>(visible) / total : 0.0f;
         if (!framed && !a_lenient) {
@@ -248,7 +315,10 @@ namespace Shots
         const Basis view = LookAt(eye, a_shot.focus);
         const Frame frame = FrameOf(a_shot.fov, a_bars);
         float nearest = Length(a_shot.focus - eye);
-        for (const Body* body : { &a_scene.target, a_scene.needPlayer ? &a_scene.player : nullptr }) {
+        if (close) {
+            nearest = std::min(nearest, Dot(hit - eye, view.forward));
+        }
+        for (const Body* body : { close ? nullptr : &a_scene.target, a_scene.needPlayer ? &a_scene.player : nullptr }) {
             if (body) {
                 nearest = std::min(nearest, Dot(body->feet - eye, view.forward) - body->Radius());
             }
@@ -284,7 +354,7 @@ namespace Shots
     // The best working shot of a set of styles. a_seed varies the pick between
     // slow motions; a_last (the previous style) is avoided.
     template <class Styles, class Ray>
-    Choice Pick(const Styles& a_styles, const Scene& a_scene, Ray&& a_ray, bool a_full, float a_bars,
+    Choice Pick(const Styles& a_styles, const Scene& a_scene, Ray&& a_ray, Framing a_framing, float a_bars,
         std::uint32_t a_seed, const char* a_last = "")
     {
         Choice best;
@@ -293,11 +363,11 @@ namespace Shots
             for (const float mirror : { 1.0f, -1.0f }) {
                 noise ^= noise << 13, noise ^= noise >> 17, noise ^= noise << 5;
                 Shot shot;
-                if (!Compose(style, mirror, a_scene, a_full, a_bars, shot)) {
+                if (!Compose(style, mirror, a_scene, a_framing, a_bars, shot)) {
                     ++best.faults[static_cast<int>(Fault::kFrame)];
                     continue;
                 }
-                const Rating rating = Rate(shot, a_scene, a_ray, a_full, a_bars);
+                const Rating rating = Rate(shot, a_scene, a_ray, a_framing, a_bars);
                 if (!rating.Ok()) {
                     ++best.faults[static_cast<int>(rating.fault)];
                     continue;

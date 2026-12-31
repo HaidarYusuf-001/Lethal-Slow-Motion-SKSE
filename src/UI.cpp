@@ -199,6 +199,8 @@ namespace
                 Checkbox("Camera for magic", c.cameraMagic, "Frames the caster and the victim, also from first person.");
                 Checkbox("Ride behind arrows and spells", c.cameraFollow,
                     "A close flight shot before the impact. It cannot show both fighters in full.");
+                SliderFloat("Melee close-ups", c.cameraCloseUps, 0.0f, 1.0f, "%.2f",
+                    "Share of melee shots that go close on the weapon and the hit, upper body only. 0 = always full bodies.");
                 SliderFloat("How often", c.cameraChance, 0.0f, 1.0f, "%.2f", "Share of slow motions that get a camera shot. 1.00 = every one.");
             }
             Checkbox("Letterbox", c.letterbox, "Black bars at the top and bottom during slow motion. Needs SKSE Menu Framework.");
@@ -207,8 +209,27 @@ namespace
                 SliderFloat("Extra bottom bar", c.letterboxBottom, 0.0f, 0.20f, "%.3f",
                     "Only if the bottom bar looks thinner than the top one on your screen: makes it taller.");
             }
+            if (c.letterbox) {
+                Checkbox("Letterbox also in first person melee", c.letterboxFirstPerson, "Uncheck to keep the full picture in first person melee.");
+            }
             Checkbox("Hide the HUD", c.hideHud,
                 "Hides the game's HUD and HUD mods during slow motion. Overlays drawn outside the game's menu system may stay.");
+            if (c.hideHud) {
+                Checkbox("Hide the HUD also in first person melee", c.hideHudFirstPerson, "Uncheck to keep the HUD in first person melee.");
+            }
+        }
+
+        if (Header("Changing speed (optional)", "Game speed follows a curve instead of one fixed value.")) {
+            Checkbox("Dynamic slow motion speed", c.dynamicSpeed,
+                "Eases in, gets slower as the hit approaches and eases out. Each attack type's game speed is the slowest point.");
+            if (c.dynamicSpeed) {
+                SliderFloat("Speed at the start: melee", c.dynamicStartSpeed, 0.1f, 1.0f, "%.2fx", "Never slower than the attack type's own speed.");
+                SliderFloat("Speed at the start: arrows and magic", c.dynamicStartSpeedRanged, 0.05f, 1.0f, "%.2fx",
+                    "Their flight is short, so a low value here keeps them from feeling fast.");
+                SliderFloat("Ease in (s)", c.dynamicRampIn, 0.0f, 1.0f, "%.2fs", "From normal speed to the start speed.");
+                SliderFloat("Ease out (s)", c.dynamicRampOut, 0.0f, 1.5f, "%.2fs", "Back to normal speed at the end.");
+                SliderFloat("Curve", c.dynamicCurve, 0.5f, 4.0f, "%.1f", "1 = slows evenly. Higher = stays faster and drops just before the hit.");
+            }
         }
 
         if (Header("Compatibility", "How the mod behaves together with other combat mods.", kOpenByDefault)) {

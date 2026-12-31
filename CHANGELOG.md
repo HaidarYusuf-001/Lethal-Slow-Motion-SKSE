@@ -6,6 +6,26 @@ This document records the changes from the initial source project, the Visual St
 
 ---
 
+# 0.16.0 — Every Freeflow multiplier, DOT deaths, one shot
+
+- Fixed: melee predictions were not scaled by Freeflow in first person, or in third person with no stamina left.
+- Fixed: a damage-over-time tick counted as a weapon's on-hit kill and started a short slow motion. With a swing on the way it now starts one that holds until the swing lands (`weaponSwing`), also on a corpse.
+- A slow motion lasts at least 1.2 real seconds.
+- Camera: one shot per slow motion; no more cut to a close-up or re-pick. Close-ups are composed for the place of the hit. Nearby enemies are kept in the frame. A passing loss of the camera pauses the shot and no longer drops it.
+- Changing speed: separate start speed for arrows and magic (`fDynamicStartSpeedRanged`).
+- Shot picker and speed curve tested on Linux; sources type-checked with Clang. Not compiled with MSVC, not tested in game.
+
+---
+
+# 0.15.0 — Close-ups; changing speed
+
+- Camera: five melee close-ups framing the attacker's upper body and the point of impact, for any victim size. Cut to directly when in reach, or after the lunge. `fCameraCloseUps`.
+- Optional changing game speed (`bDynamicSpeed`): eases in, slows toward the expected hit or impact, eases back to normal. The expected melee contact time is learned from hits.
+- Letterbox and HUD hiding can be turned off for first person melee.
+- Shot picker and speed curve tested on Linux; sources type-checked with Clang. Not compiled with MSVC, not tested in game.
+
+---
+
 # 0.14.0 — Wait for the blade; full-body camera
 
 - Removed: the killmove engine test and the learned ratio from 0.13.0. The test answered "kills" on 132 of 133 logged hits.

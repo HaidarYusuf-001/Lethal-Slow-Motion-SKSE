@@ -39,7 +39,7 @@ int main() {
     for (int e = 0; e < 4; ++e) for (float gap : {100.f, 350.f, 900.f, 1800.f}) for (float bars : {0.f, 0.25f}) {
         Scene s; s.player = Human(0); s.target = enemies[e]; s.target.feet = {0, gap + enemies[e].halfLength, 0};
         for (std::uint32_t seed : {1u, 77u, 12345u}) {
-            auto c = Pick(kStyles, s, open, true, bars, seed);
+            auto c = Pick(kStyles, s, open, Framing::kFull, bars, seed);
             if (!c.found) { std::printf("no shot: %s gap %.0f\n", names[e], gap); std::exit(1); }
             CHECK(AllInFrame(c, s, bars));
             CHECK(c.shot.position.z >= 21.0f);
@@ -49,7 +49,7 @@ int main() {
     Scene s; s.player = Human(0); s.target = Human(120);
     std::string last, seen; int different = 0;
     for (std::uint32_t i = 1; i <= 40; ++i) {
-        auto c = Pick(kStyles, s, open, true, 0, i * 2654435761u, last.c_str());
+        auto c = Pick(kStyles, s, open, Framing::kFull, 0, i * 2654435761u, last.c_str());
         CHECK(c.found);
         if (seen.find(std::string("|") + c.name + "|") == std::string::npos) { seen += std::string("|") + c.name + "|"; ++different; }
         last = c.name;
@@ -60,9 +60,9 @@ int main() {
     for (float half : {140.f, 90.f}) {
         World t{{kFloor, {{half,-3000,0},{half+40,3000,400}}, {{-half-40,-3000,0},{-half,3000,400}}, {{-half,-3000,230},{half,3000,260}}}};
         CHECK(Cramped(Vec{0,60,90}, t));
-        auto c = Pick(kStyles, s, t, true, 0, 5);
-        if (!c.found) c = Pick(kTightStyles, s, t, true, 0, 5);
-        if (!c.found) c = Pick(kTightStyles, s, t, false, 0, 5);
+        auto c = Pick(kStyles, s, t, Framing::kFull, 0, 5);
+        if (!c.found) c = Pick(kTightStyles, s, t, Framing::kFull, 0, 5);
+        if (!c.found) c = Pick(kTightStyles, s, t, Framing::kUpper, 0, 5);
         std::printf("corridor %.0f: found=%d %s x=%.0f y=%.0f z=%.0f\n", half, c.found, c.name, c.shot.position.x, c.shot.position.y, c.shot.position.z);
         if (c.found) CHECK(std::abs(c.shot.position.x) < half - 27 && c.shot.position.z < 203);
         if (half > 100) CHECK(c.found);
@@ -70,7 +70,29 @@ int main() {
     CHECK(!Cramped(Vec{0,60,90}, open));
     // Walled in on all sides: no camera at all.
     World shut{{kFloor, {{40,-500,0},{80,600,400}}, {{-80,-500,0},{-40,600,400}}, {{-40,-90,0},{40,-50,400}}, {{-40,170,0},{40,210,400}}, {{-40,-50,140},{40,170,200}}}};
-    CHECK(!Pick(kStyles, s, shut, true, 0, 3).found);
-    CHECK(!Pick(kTightStyles, s, shut, false, 0, 3).found);
+    CHECK(!Pick(kStyles, s, shut, Framing::kFull, 0, 3).found);
+    CHECK(!Pick(kTightStyles, s, shut, Framing::kUpper, 0, 3).found);
+    // Close-ups: near the camera, attacker's upper body and the hit in frame,
+    // against any size of victim.
+    for (int e = 0; e < 4; ++e) {
+        Scene c; c.player = Human(0); c.target = enemies[e];
+        c.target.feet = {0, 40 + c.target.Radius() + c.player.Radius(), 0};
+        CHECK(Gap(c) < 110);
+        auto pick = Pick(kCloseStyles, c, open, Framing::kClose, 0.22f, 9);
+        std::printf("close-up %-6s found=%d %s distance=%.0f\n", names[e], pick.found, pick.name,
+            Length(pick.shot.position - pick.shot.focus));
+        CHECK(pick.found);
+        CHECK(Length(pick.shot.position - pick.shot.focus) < 340);
+        Shot full; CHECK(Compose(kStyles[0], 1, c, Framing::kFull, 0.22f, full));
+        CHECK(Length(pick.shot.position - pick.shot.focus) < Length(full.position - full.focus));  // really closer
+        CHECK(Inside(pick.shot, ContactPoint(c), 0.22f));
+        CHECK(Inside(pick.shot, c.player.feet + Vec{0, 0, c.player.height * 0.93f}, 0.22f));
+    }
+    // A crowd in the open: every enemy of the group is in the picture.
+    Scene g; g.player = Human(0); g.target = Human(100);
+    g.group = { {{-150,120,0},128,26,22,0}, {{160,60,0},128,26,22,0}, {{40,220,0},128,26,22,0} };
+    auto wide = Pick(kStyles, g, open, Framing::kFull, 0.22f, 4);
+    CHECK(wide.found);
+    for (const auto& e : g.group) { std::vector<Vec> p; Corners(e, 0, 1, p); for (auto v : p) CHECK(Inside(wide.shot, v, 0.22f)); }
     std::puts("all shot tests passed");
 }
