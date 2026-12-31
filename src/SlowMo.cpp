@@ -16,6 +16,10 @@ namespace SlowMo
             bool              killSeen{ false };
             bool              projectileImpactSeen{ false };
             float             applied{ 1.0f };
+            bool              awaitBlow{ false };  // a swing is on its way
+            bool              contact{ false };
+            bool              deadSeen{ false };   // died before the blow or projectile arrived
+            Clock::time_point startedAt{};
             float             tail{ 0.8f };
             std::uintptr_t    projectileToken{ 0 };
             RE::ActorHandle   target{};
@@ -33,6 +37,7 @@ namespace SlowMo
         RE::ActorHandle   rejectedTarget{};
         Clock::time_point rejectedUntil{};
         std::mutex   lock;
+        float        blowTime{ 1.0f };  // game seconds from start to contact, learned
         std::mt19937 rng{ std::random_device{}() };
 
         Clock::duration Seconds(float a_seconds)
@@ -128,7 +133,7 @@ namespace SlowMo
 
     bool Start(Settings::Category a_category, RE::Actor* a_target, float a_predicted, float a_health,
         std::uintptr_t a_projectileToken, float a_estimatedImpactGameSeconds,
-        float a_minWaitSeconds)
+        float a_minWaitSeconds, bool a_awaitBlow)
     {
         const std::scoped_lock guard(lock);
         auto& cfg = Settings::current;
@@ -168,22 +173,58 @@ namespace SlowMo
         const float projectileCap = std::max(profile.maxWait, cfg.maxProjectileSlowMo);
         const float waitSeconds = a_projectileToken != 0 ?
             std::clamp(estimatedWait, profile.maxWait, projectileCap) : profile.maxWait;
-        state.endAt = Clock::now() + Seconds(std::max(waitSeconds, a_minWaitSeconds));
+        state.awaitBlow = a_awaitBlow;
+        state.contact = false;
+        state.deadSeen = false;
+        state.startedAt = Clock::now();
+        // A swing is waited for in game time, so any slow motion speed works:
+        // Max wait in real seconds cut slow swings off before they landed.
+        const float wait = a_awaitBlow ?
+            std::min(cfg.meleeContactWait / std::max(profile.timeMultiplier, 0.05f), 25.0f) :
+            std::max(waitSeconds, a_minWaitSeconds);
+        state.endAt = state.startedAt + Seconds(wait);
         FreeflowSync::Apply(state.applied);
         SetTime(state.applied);
 
         if (cfg.debugLog) {
             logger::info("slow-mo: kind={} target={:08X} predicted={:.1f} HP={:.1f} ETA(game)={:.2f}s wait(real)={:.2f}s",
-                CategoryName(a_category), a_target->GetFormID(), a_predicted, a_health, a_estimatedImpactGameSeconds, waitSeconds);
+                CategoryName(a_category), a_target->GetFormID(), a_predicted, a_health, a_estimatedImpactGameSeconds, wait);
         }
         return true;
     }
 
-    void EndSwing()
+    void Contact()
     {
         const std::scoped_lock guard(lock);
-        if (state.active && !state.killSeen && state.projectileToken == 0) {
-            state.endAt = std::min(state.endAt, Clock::now() + Seconds(0.25f));
+        if (!state.active || state.contact) {
+            return;
+        }
+        state.contact = true;
+        const float took = std::chrono::duration<float>(Clock::now() - state.startedAt).count() * state.applied;
+        if (state.awaitBlow) {
+            blowTime = std::clamp(blowTime * 0.7f + took * 0.3f, 0.2f, 2.5f);
+        }
+        // The death came first (burning, or the report of the hit came late):
+        // the tail starts now that the blade has arrived.
+        if (state.killSeen || state.deadSeen) {
+            state.killSeen = true;
+            state.endAt = Clock::now() + Seconds(state.tail);
+        }
+    }
+
+    void EndWithin(float a_gameSeconds)
+    {
+        const std::scoped_lock guard(lock);
+        if (state.active && !state.killSeen) {
+            state.endAt = std::min(state.endAt, Clock::now() + Seconds(a_gameSeconds / std::max(state.applied, 0.05f)));
+        }
+    }
+
+    void HoldFor(float a_gameSeconds)
+    {
+        const std::scoped_lock guard(lock);
+        if (state.active) {
+            state.endAt = std::max(state.endAt, Clock::now() + Seconds(a_gameSeconds / std::max(state.applied, 0.05f)));
         }
     }
 
@@ -245,13 +286,31 @@ namespace SlowMo
         if (!state.killSeen) {
             const auto target = state.target.get();
             if (!target || target->IsDead()) {
-                state.killSeen = true;
-                state.endAt = now + Seconds(state.tail);
+                if (state.awaitBlow && !state.contact) {
+                    // Burning, bleeding or poison beat the blade to it: stay
+                    // slow until the swing would have landed.
+                    if (!state.deadSeen) {
+                        state.deadSeen = true;
+                        const auto due = state.startedAt + Seconds(blowTime * 1.25f / std::max(state.applied, 0.05f));
+                        state.endAt = std::max(due, now) + Seconds(state.tail);
+                    }
+                } else if (state.projectileToken != 0 && !state.projectileImpactSeen) {
+                    // The same while the arrow or spell is still flying.
+                    if (!state.deadSeen) {
+                        state.deadSeen = true;
+                        state.endAt = std::min(state.endAt, now + Seconds(1.5f / std::max(state.applied, 0.05f)));
+                    }
+                } else {
+                    state.killSeen = true;
+                    state.endAt = now + Seconds(state.tail);
+                }
             }
         }
 
         if (now >= state.endAt) {
-            if (state.killSeen) {
+            if (state.deadSeen && !state.killSeen) {
+                StopLocked("target died, no blow seen");
+            } else if (state.killSeen) {
                 StopLocked("HIT, target died");
             } else if (state.projectileImpactSeen) {
                 StopLocked("PROJECTILE IMPACT, target still alive");

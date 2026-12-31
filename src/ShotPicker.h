@@ -3,103 +3,220 @@
 #include "CameraShots.h"
 
 #include <array>
+#include <cstdint>
 #include <vector>
 
-// Decides whether a camera shot actually works where the fight happens: inside
-// the room, not against a wall, nothing big in front of the lens, and the
-// fighters really visible. Plain geometry; the caller supplies the ray test:
+// Composes camera shots around the fighters whatever their size, and checks
+// that each one works where the fight happens. Plain geometry; the caller
+// supplies the ray test:
 //   float ray(Vec from, Vec to)  -> share of the line that is free of the world
 //                                   (1 = nothing in the way). Actors are ignored
 //                                   by the ray; they are tested here as bodies.
 namespace Shots
 {
+    inline constexpr float kRad = 0.01745329252f;
+
     struct Body
     {
         Vec   feet;
         float height{ 128.0f };
-        float radius{ 30.0f };
+        float halfWidth{ 26.0f };
+        float halfLength{ 22.0f };
+        float yaw{ 0.0f };  // game heading: 0 faces +y, clockwise seen from above
+        float Radius() const { return std::min(halfWidth, halfLength); }
     };
 
     struct Scene
     {
         Body              player;
         Body              target;
-        std::vector<Body> others;                // bystanders that can get in the way
-        bool              needPlayer{ true };    // false: only the victim must be seen
+        std::vector<Body> others;              // bystanders that can get in the way
+        bool              needPlayer{ true };  // false: only the victim is framed
     };
 
-    enum class Fault { kNone, kNoRoom, kAgainstWall, kOutside, kHidden, kCovered, kCount };
+    // Direction from the fight to the camera: azimuth degrees from "behind the
+    // player" (positive to the right), elevation degrees above level.
+    struct Style
+    {
+        const char* name;
+        float       azimuth, elevation, fov, room;  // room: extra distance, 1 = tight
+        float       taste;                          // how much it is preferred
+    };
+    inline constexpr std::array<Style, 9> kStyles{ {
+        { "profile", 90, 4, 50, 1.05f, 0.9f },
+        { "three-quarter back", 40, 8, 55, 1.05f, 0.8f },
+        { "three-quarter front", 132, 5, 55, 1.05f, 0.9f },
+        { "low hero", 62, -10, 65, 1.0f, 1.0f },
+        { "low front", 118, -8, 65, 1.0f, 0.9f },
+        { "high angle", 75, 30, 55, 1.1f, 0.6f },
+        { "wide", 105, 12, 50, 1.45f, 0.5f },
+        { "over shoulder", 18, 14, 60, 1.05f, 0.7f },
+        { "behind the victim", 160, 16, 55, 1.1f, 0.5f },
+    } };
+    // Near the line of the fight: the free direction in a tunnel or corridor.
+    inline constexpr std::array<Style, 5> kTightStyles{ {
+        { "corridor back", 14, 10, 68, 1.0f, 0.9f },
+        { "corridor front", 166, 10, 68, 1.0f, 0.7f },
+        { "close three-quarter", 35, 6, 70, 1.0f, 0.8f },
+        { "close high", 30, 26, 70, 1.0f, 0.6f },
+        { "close side", 80, 8, 72, 1.0f, 0.5f },
+    } };
+
+    enum class Fault { kNone, kNoRoom, kAgainstWall, kOutside, kHidden, kCovered, kFrame, kCount };
     inline constexpr const char* kFaultNames[]{ "ok", "wall in between", "against a wall", "outside the room",
-        "fighters hidden", "screen covered" };
+        "fighters hidden", "screen covered", "does not fit the frame" };
 
     struct Rating
     {
         Fault fault{ Fault::kNone };
-        float covered{ 0.0f };  // share of the picture taken by something close to the lens
-        float seen{ 1.0f };     // share of the body points that are visible
+        float covered{ 0.0f };
+        float seen{ 1.0f };
         bool  Ok() const { return fault == Fault::kNone; }
     };
 
     inline float Dot(Vec a, Vec b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
 
+    // Tangents of the half angles that may be used. Deliberately the narrower
+    // reading of the game's field of view, so a body is never cut off.
+    // a_bars: share of the screen height taken by letterbox bars (both).
+    struct Frame
+    {
+        float h, v;
+    };
+    inline Frame FrameOf(float a_fov, float a_bars)
+    {
+        const float t = std::tan(a_fov * 0.5f * kRad);
+        return { t * 0.90f, t * (9.0f / 16.0f) * std::max(1.0f - a_bars - 0.08f, 0.5f) };
+    }
+
+    // The corners of a body between two shares of its height.
+    inline void Corners(const Body& a_body, float a_from, float a_to, std::vector<Vec>& a_out)
+    {
+        const float s = std::sin(a_body.yaw), c = std::cos(a_body.yaw);
+        const Vec ahead{ s, c, 0 }, side{ c, -s, 0 };
+        for (const float z : { a_from, a_to }) {
+            for (const float x : { -1.0f, 1.0f }) {
+                for (const float y : { -1.0f, 1.0f }) {
+                    a_out.push_back(a_body.feet + side * (x * a_body.halfWidth) + ahead * (y * a_body.halfLength) +
+                        Vec{ 0, 0, a_body.height * z });
+                }
+            }
+        }
+    }
+
+    inline bool Inside(const Shot& a_shot, Vec a_point, float a_bars)
+    {
+        const Basis view = LookAt(a_shot.position, a_shot.focus);
+        const Frame frame = FrameOf(a_shot.fov, a_bars);
+        const Vec to = a_point - a_shot.position;
+        const float ahead = Dot(to, view.forward);
+        return ahead > 20.0f && std::abs(Dot(to, view.right)) <= ahead * frame.h * 1.02f &&
+            std::abs(Dot(to, view.up)) <= ahead * frame.v * 1.02f;
+    }
+
+    inline constexpr float kFarthest = 4500.0f;
+
+    // Places the camera for a style: the closest distance at which every body is
+    // completely in frame (a_full), or from the knees up (tight rooms).
+    inline bool Compose(const Style& a_style, float a_mirror, const Scene& a_scene, bool a_full, float a_bars, Shot& a_shot)
+    {
+        std::vector<Vec> points;
+        const float low = a_full ? 0.0f : 0.3f;
+        Corners(a_scene.target, low, 1.0f, points);
+        if (a_scene.needPlayer) {
+            Corners(a_scene.player, low, 1.0f, points);
+        }
+        Vec lo = points.front(), hi = points.front();
+        for (const Vec p : points) {
+            lo = { std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z) };
+            hi = { std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z) };
+        }
+        const Vec   focus = Lerp(lo, hi, 0.5f);
+        const float floor = std::min(a_scene.target.feet.z, a_scene.needPlayer ? a_scene.player.feet.z : a_scene.target.feet.z);
+        const Vec   axis = a_scene.needPlayer ? a_scene.target.feet - a_scene.player.feet : Vec{ 0, 1, 0 };
+        const Vec   flat = Around(Length({ axis.x, axis.y, 0 }) > 1.0f ? axis : Vec{ 0, 1, 0 }, a_style.azimuth * a_mirror);
+        const Frame frame = FrameOf(a_style.fov, a_bars);
+
+        float elevation = a_style.elevation * kRad;
+        float distance = 0.0f;
+        Vec   toCamera;
+        for (int pass = 0; pass < 3; ++pass) {
+            toCamera = flat * std::cos(elevation) + Vec{ 0, 0, std::sin(elevation) };
+            const Basis view = LookAt(focus + toCamera * 100.0f, focus);
+            distance = a_full ? 190.0f : 150.0f;
+            for (const Vec p : points) {
+                const Vec   d = p - focus;
+                const float depth = Dot(d, view.forward);
+                distance = std::max({ distance, std::abs(Dot(d, view.right)) / frame.h - depth,
+                    std::abs(Dot(d, view.up)) / frame.v - depth });
+            }
+            distance *= a_style.room;
+            // A low angle must not put the camera into the ground.
+            const float lowest = std::asin(std::clamp((floor + 22.0f - focus.z) / distance, -0.9f, 0.9f));
+            if (elevation >= lowest) {
+                break;
+            }
+            elevation = lowest;
+        }
+        a_shot = { focus + toCamera * distance, focus, a_style.fov };
+        return distance <= kFarthest;
+    }
+
     // Does the line a-b pass through the upright body? Its ends do not count.
     inline bool Crosses(Vec a, Vec b, const Body& a_body)
     {
-        constexpr int kSteps = 24;
+        constexpr int kSteps = 32;
+        const float   radius = a_body.Radius();
         for (int i = 1; i < kSteps - 1; ++i) {
             const Vec p = Lerp(a, b, static_cast<float>(i) / kSteps);
             if (p.z < a_body.feet.z || p.z > a_body.feet.z + a_body.height) {
                 continue;
             }
             const float dx = p.x - a_body.feet.x, dy = p.y - a_body.feet.y;
-            if (dx * dx + dy * dy < a_body.radius * a_body.radius) {
+            if (dx * dx + dy * dy < radius * radius) {
                 return true;
             }
         }
         return false;
     }
 
-    // a_maxCovered / a_minSeen: looser values are used to keep a running shot.
+    // a_full: whole bodies must be in frame and visible. a_lenient: keeping a
+    // running shot, so only real obstructions count.
     template <class Ray>
-    Rating Rate(const Shot& a_shot, const Scene& a_scene, Ray&& a_ray,
-        float a_maxCovered = 0.22f, float a_minSeen = 0.6f)
+    Rating Rate(const Shot& a_shot, const Scene& a_scene, Ray&& a_ray, bool a_full, float a_bars = 0.0f,
+        bool a_lenient = false)
     {
-        const Vec eye = a_shot.position;
+        const Vec  eye = a_shot.position;
         const auto fail = [](Fault f) { return Rating{ f, 1.0f, 0.0f }; };
 
         // Both directions: many dungeon walls only collide from their front face.
         if (a_ray(a_shot.focus, eye) < 1.0f || a_ray(eye, a_shot.focus) < 1.0f) {
             return fail(Fault::kNoRoom);
         }
-        // There must be something to stand on somewhere below; outside a cave
-        // or a dungeon there is only the void.
-        if (a_ray(eye, eye - Vec{ 0, 0, 1500.0f }) >= 1.0f) {
-            return fail(Fault::kOutside);
+        if (a_ray(eye, eye - Vec{ 0, 0, 4000.0f }) >= 1.0f) {
+            return fail(Fault::kOutside);  // nothing below: beyond the walls
         }
         constexpr float kClear = 28.0f;
         static constexpr float sides[6][3]{ { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
         for (const auto& s : sides) {
-            const Vec out = eye + Vec{ s[0], s[1], s[2] } * kClear;
+            const Vec out = eye + Vec{ s[0], s[1], s[2] } * (s[2] < 0 ? 18.0f : kClear);
             if (a_ray(eye, out) < 1.0f || a_ray(out, eye) < 1.0f) {
                 return fail(Fault::kAgainstWall);
             }
         }
 
-        const Basis view = LookAt(eye, a_shot.focus);
-        const float tanH = std::tan(a_shot.fov * 0.5f * 0.01745329252f);
-        const float tanV = tanH * 9.0f / 16.0f;
-
-        // Are the fighters visible and inside the picture?
-        int total = 0, visible = 0;
+        int  total = 0, visible = 0;
+        bool framed = true;
         const auto look = [&](const Body& a_body, const Body* a_otherFighter) {
+            const float full[]{ 0.08f, 0.3f, 0.55f, 0.75f, 0.93f }, upper[]{ 0.55f, 0.75f, 0.93f };
+            const float* shares = a_full ? full : upper;
+            const int count = a_full ? 5 : 3;
             int here = 0;
-            for (const float share : { 0.88f, 0.65f, 0.40f }) {
-                const Vec point = a_body.feet + Vec{ 0, 0, a_body.height * share };
-                const Vec to = point - eye;
-                const float ahead = Dot(to, view.forward);
+            for (int i = 0; i < count; ++i) {
+                const Vec point = a_body.feet + Vec{ 0, 0, a_body.height * shares[i] };
                 ++total;
-                if (ahead < 60.0f || std::abs(Dot(to, view.right)) > ahead * tanH * 0.95f ||
-                    std::abs(Dot(to, view.up)) > ahead * tanV * 1.05f) {
+                if (!Inside(a_shot, point, a_bars)) {
+                    framed = false;
                     continue;
                 }
                 if (a_ray(point, eye) < 1.0f || a_ray(eye, point) < 1.0f) {
@@ -114,24 +231,35 @@ namespace Shots
                     ++visible;
                 }
             }
-            return here >= 2;
+            return here >= (a_lenient ? count / 2 : count - 1);
         };
         const bool victim = look(a_scene.target, a_scene.needPlayer ? &a_scene.player : nullptr);
         const bool self = !a_scene.needPlayer || look(a_scene.player, &a_scene.target);
         const float seen = total ? static_cast<float>(visible) / total : 0.0f;
-        if (!victim || !self || seen < a_minSeen) {
+        if (!framed && !a_lenient) {
+            return { Fault::kFrame, 1.0f, seen };
+        }
+        if (!victim || !self) {
             return { Fault::kHidden, 1.0f, seen };
         }
 
-        // How much of the picture is taken by something between lens and action?
-        // A grid of rays through the frame; the middle counts double.
-        const float depth = Length(a_shot.focus - eye) * 0.72f;
+        // Is something big between the lens and the action? Rays through the
+        // picture, stopping short of the nearer fighter; the middle counts double.
+        const Basis view = LookAt(eye, a_shot.focus);
+        const Frame frame = FrameOf(a_shot.fov, a_bars);
+        float nearest = Length(a_shot.focus - eye);
+        for (const Body* body : { &a_scene.target, a_scene.needPlayer ? &a_scene.player : nullptr }) {
+            if (body) {
+                nearest = std::min(nearest, Dot(body->feet - eye, view.forward) - body->Radius());
+            }
+        }
+        const float depth = std::max(nearest * 0.85f, 40.0f);
         float covered = 0.0f, weight = 0.0f;
-        for (const float v : { -0.55f, 0.0f, 0.55f }) {
-            for (const float h : { -0.8f, -0.4f, 0.0f, 0.4f, 0.8f }) {
-                const Vec direction = Unit(view.forward + view.right * (h * tanH) + view.up * (v * tanV));
+        for (const float v : { -0.6f, 0.0f, 0.7f }) {
+            for (const float h : { -0.85f, -0.42f, 0.0f, 0.42f, 0.85f }) {
+                const Vec direction = Unit(view.forward + view.right * (h * frame.h) + view.up * (v * frame.v));
                 const Vec end = eye + direction * depth;
-                const float w = std::abs(h) <= 0.4f ? 2.0f : 1.0f;
+                const float w = std::abs(h) <= 0.42f ? 2.0f : 1.0f;
                 bool blocked = a_ray(eye, end) < 1.0f;
                 for (const auto& other : a_scene.others) {
                     blocked = blocked || Crosses(eye, end, other);
@@ -141,55 +269,64 @@ namespace Shots
             }
         }
         covered /= weight;
-        return { covered > a_maxCovered ? Fault::kCovered : Fault::kNone, covered, seen };
+        return { covered > (a_lenient ? 0.38f : 0.2f) ? Fault::kCovered : Fault::kNone, covered, seen };
     }
 
     struct Choice
     {
-        bool  found{ false };
-        Shot  shot{};
-        float score{ 0.0f };
+        bool        found{ false };
+        Shot        shot{};
+        const char* name{ "" };
+        float       score{ 0.0f };
         std::array<int, static_cast<int>(Fault::kCount)> faults{};  // why angles were dropped
     };
 
-    // Melee angles, best first: profiles, then three quarters, then tight ones
-    // near the line of the fight (the only free direction in a narrow tunnel).
-    inline constexpr std::array<float, 12> kMeleeAngles{ 68, -68, 40, -40, 108, -108, 22, -22, 145, -145, 12, -12 };
-    inline constexpr std::array<float, 10> kImpactAngles{ 55, -55, 85, -85, 28, -28, 10, -10, 130, -130 };
-
-    // a_preferred: camera position for an angle at full distance and normal height.
-    template <class Angles, class Make, class Ray>
-    Choice Pick(const Angles& a_angles, Make&& a_make, const Scene& a_scene, Ray&& a_ray)
+    // The best working shot of a set of styles. a_seed varies the pick between
+    // slow motions; a_last (the previous style) is avoided.
+    template <class Styles, class Ray>
+    Choice Pick(const Styles& a_styles, const Scene& a_scene, Ray&& a_ray, bool a_full, float a_bars,
+        std::uint32_t a_seed, const char* a_last = "")
     {
         Choice best;
-        int rank = 0;
-        for (const float scale : { 1.0f, 0.72f, 0.50f }) {
-            for (const float lift : { 0.0f, 48.0f, -28.0f }) {
-                for (const float angle : a_angles) {
-                    Shot shot = a_make(angle);
-                    shot.position = Lerp(shot.focus, shot.position, scale);
-                    shot.position.z += lift;
-                    // A closer camera needs a wider lens to hold the same fight.
-                    shot.fov = std::min(shot.fov + (1.0f - scale) * 30.0f, 75.0f);
-                    const Rating rating = Rate(shot, a_scene, a_ray);
-                    ++rank;
-                    if (!rating.Ok()) {
-                        ++best.faults[static_cast<int>(rating.fault)];
-                        continue;
-                    }
-                    const float score = rating.seen * 2.0f - rating.covered * 3.0f - rank * 0.006f;
-                    if (!best.found || score > best.score) {
-                        best.found = true;
-                        best.shot = shot;
-                        best.score = score;
-                    }
-                    // Everything visible and nothing in the way: no need to search on.
-                    if (rating.seen >= 0.99f && rating.covered <= 0.001f) {
-                        return best;
-                    }
+        std::uint32_t noise = a_seed | 1u;
+        for (const Style& style : a_styles) {
+            for (const float mirror : { 1.0f, -1.0f }) {
+                noise ^= noise << 13, noise ^= noise >> 17, noise ^= noise << 5;
+                Shot shot;
+                if (!Compose(style, mirror, a_scene, a_full, a_bars, shot)) {
+                    ++best.faults[static_cast<int>(Fault::kFrame)];
+                    continue;
+                }
+                const Rating rating = Rate(shot, a_scene, a_ray, a_full, a_bars);
+                if (!rating.Ok()) {
+                    ++best.faults[static_cast<int>(rating.fault)];
+                    continue;
+                }
+                const float score = rating.seen * 2.0f - rating.covered * 3.0f + style.taste +
+                    static_cast<float>(noise % 1000) * 0.0012f - (style.name == a_last ? 0.6f : 0.0f);
+                if (!best.found || score > best.score) {
+                    best.found = true;
+                    best.shot = shot;
+                    best.name = style.name;
+                    best.score = score;
                 }
             }
         }
         return best;
+    }
+
+    // A tunnel, a low ceiling or a small room around the fight.
+    template <class Ray>
+    bool Cramped(Vec a_centre, Ray&& a_ray)
+    {
+        if (a_ray(a_centre, a_centre + Vec{ 0, 0, 220.0f }) < 1.0f) {
+            return true;
+        }
+        int open = 0;
+        for (int i = 0; i < 8; ++i) {
+            const float r = i * 45.0f * kRad;
+            open += a_ray(a_centre, a_centre + Vec{ std::sin(r), std::cos(r), 0 } * 380.0f) >= 1.0f;
+        }
+        return open < 5;
     }
 }

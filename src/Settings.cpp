@@ -160,8 +160,9 @@ namespace Settings
             else if (key == "bNoSlowMoDuringKillmoves") c.skipSequences = v != 0.0f;
             else if (key == "bCustomCombatSupport") c.customCombatSupport = v != 0.0f;
             else if (key == "bFreeflowSyncAnimations") c.syncFreeflow = v != 0.0f;
-            else if (key == "bEngineKillCheck") c.engineKillCheck = v != 0.0f;
-            else if (key == "bLearnFromHits") c.learnFromHits = v != 0.0f;
+            else if (key == "fMeleeContactWait") c.meleeContactWait = std::clamp(v, 1.0f, 6.0f);
+            else if (key == "bCameraFollowProjectile") c.cameraFollow = v != 0.0f;
+            else if (key == "fMagicOthersQuiet") c.magicOthersQuiet = std::clamp(v, 0.0f, 1.0f);
             else if (key == "bSlowOnUnpredictedKill") c.slowOnMissedKill = v != 0.0f;
             else if (key == "bGuaranteeKill") c.guaranteeKill = v != 0.0f;
             else if (key == "bFreeflowDamageRules") c.freeflowDamageRules = v != 0.0f;
@@ -274,8 +275,9 @@ namespace Settings
                  << "bOnlyHostile=" << c.onlyHostile << '\n'
                  << "bDebugLog=" << c.debugLog << '\n'
                  << "bDifficultyOnMelee=" << c.difficultyOnMelee << '\n'
-                 << "bEngineKillCheck=" << c.engineKillCheck << '\n'
-                 << "bLearnFromHits=" << c.learnFromHits << '\n'
+                 << "fMeleeContactWait=" << c.meleeContactWait << '\n'
+                 << "bCameraFollowProjectile=" << c.cameraFollow << '\n'
+                 << "fMagicOthersQuiet=" << c.magicOthersQuiet << '\n'
                  << "bSlowOnUnpredictedKill=" << c.slowOnMissedKill << '\n'
                  << "bGuaranteeKill=" << c.guaranteeKill << "\n\n";
 

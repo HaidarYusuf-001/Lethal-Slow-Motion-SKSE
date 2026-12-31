@@ -1,10 +1,10 @@
 #include "ShotPicker.h"
-#include <cassert>
 #include <cstdio>
-#include <algorithm>
+#include <cstdlib>
+#include <string>
 using namespace Shots;
+#define CHECK(x) do { if (!(x)) { std::printf("FAILED line %d: %s\n", __LINE__, #x); std::exit(1); } } while (0)
 struct Box { Vec lo, hi; };
-// Solid boxes: fraction of the segment before the first one it enters.
 struct World {
     std::vector<Box> boxes;
     float operator()(Vec a, Vec b) const {
@@ -24,48 +24,53 @@ struct World {
         return best;
     }
 };
-static const Box kFloor{{-5000,-5000,-100},{5000,5000,0}};
-static Scene Fight() { Scene s; s.player = {{0,0,0},128,28}; s.target = {{0,110,0},128,28}; return s; }
-static Choice Run(const World& w, const Scene& s) {
-    const Vec a{0,0,83}, b{0,110,83};
-    return Pick(kMeleeAngles, [&](float g){ return Shots::Melee(a, b, g); }, s, w);
-}
-static void Show(const char* n, const Choice& c) {
-    std::printf("%-22s found=%d pos=(%.0f, %.0f, %.0f) fov=%.0f faults:", n, c.found, c.shot.position.x, c.shot.position.y, c.shot.position.z, c.shot.fov);
-    for (std::size_t i = 1; i < c.faults.size(); ++i) if (c.faults[i]) std::printf(" %s=%d", kFaultNames[i], c.faults[i]);
-    std::printf("\n");
+static const Box kFloor{{-8000,-8000,-100},{8000,8000,0}};
+static Body Human(float y) { return {{0,y,0},128,26,22,0}; }
+static bool AllInFrame(const Choice& c, const Scene& s, float bars) {
+    std::vector<Vec> p; Corners(s.target, 0, 1, p); if (s.needPlayer) Corners(s.player, 0, 1, p);
+    for (auto v : p) if (!Inside(c.shot, v, bars)) return false;
+    return true;
 }
 int main() {
     World open{{kFloor}};
-    auto c = Run(open, Fight()); Show("open field", c);
-    assert(c.found && std::abs(c.shot.position.x) > 150);
-
-    for (float half : {140.f, 90.f, 70.f}) {  // tunnel along y
-        World t{{kFloor, {{half,-2000,0},{half+40,2000,400}}, {{-half-40,-2000,0},{-half,2000,400}}, {{-half,-2000,230},{half,2000,260}}}};
-        c = Run(t, Fight()); Show(half > 100 ? "tunnel 4 m" : half > 80 ? "tunnel 2.6 m" : "tunnel 2 m", c);
-        if (c.found) assert(std::abs(c.shot.position.x) < half - 27 && c.shot.position.z < 230 - 27);
-        if (half > 100) assert(c.found);
+    // Every size of enemy, every distance, with and without letterbox: whole bodies in frame.
+    const Body enemies[]{ Human(0), {{0,0,0},60,30,50,0}, {{0,0,0},330,75,60,0}, {{0,0,0},420,450,500,0.6f} };
+    const char* names[]{ "human", "dog", "giant", "dragon" };
+    for (int e = 0; e < 4; ++e) for (float gap : {100.f, 350.f, 900.f, 1800.f}) for (float bars : {0.f, 0.25f}) {
+        Scene s; s.player = Human(0); s.target = enemies[e]; s.target.feet = {0, gap + enemies[e].halfLength, 0};
+        for (std::uint32_t seed : {1u, 77u, 12345u}) {
+            auto c = Pick(kStyles, s, open, true, bars, seed);
+            if (!c.found) { std::printf("no shot: %s gap %.0f\n", names[e], gap); std::exit(1); }
+            CHECK(AllInFrame(c, s, bars));
+            CHECK(c.shot.position.z >= 21.0f);
+        }
     }
-    // Pillar close to the preferred lens, beside its centre line.
-    auto s = Fight();
-    const Shot first = Shots::Melee({0,0,83}, {0,110,83}, 68);
-    const Vec mid = Lerp(first.position, first.focus, 0.3f);
-    World p{{kFloor, {{mid.x-22, mid.y-22, 0},{mid.x+22, mid.y+22, 300}}}};
-    assert(!Rate(first, s, p).Ok());
-    c = Run(p, s); Show("pillar", c);
-    assert(c.found && Rate(c.shot, s, p).covered <= 0.22f);
-
-    // Outside the floor: nothing below the camera.
-    World ledge{{{{-60,-500,-100},{60,600,0}}}};
-    c = Run(ledge, Fight()); Show("narrow bridge", c);
-    if (c.found) assert(std::abs(c.shot.position.x) <= 60);
-
-    World shut{{kFloor, {{20,-500,0},{60,600,400}}, {{-60,-500,0},{-20,600,400}}, {{-20,-80,0},{20,-40,400}}, {{-20,150,0},{20,190,400}}, {{-20,-40,140},{20,150,200}}}};
-    c = Run(shut, Fight()); Show("boxed in", c);
-    assert(!c.found);
-
-    auto crowd = Fight(); crowd.others.push_back({{ first.position.x*0.6f, first.position.y*0.6f+20, 0 },140,45});
-    c = Run(open, crowd); Show("bystander", c);
-    assert(c.found && Rate(c.shot, crowd, open).Ok());
+    // The same shot is not repeated back to back, and there is variety.
+    Scene s; s.player = Human(0); s.target = Human(120);
+    std::string last, seen; int different = 0;
+    for (std::uint32_t i = 1; i <= 40; ++i) {
+        auto c = Pick(kStyles, s, open, true, 0, i * 2654435761u, last.c_str());
+        CHECK(c.found);
+        if (seen.find(std::string("|") + c.name + "|") == std::string::npos) { seen += std::string("|") + c.name + "|"; ++different; }
+        last = c.name;
+    }
+    std::printf("%d different styles in 40 slow motions\n", different);
+    CHECK(different >= 3);
+    // Corridor 2.6 m wide, low ceiling: cramped, and only near-axis shots can work.
+    for (float half : {140.f, 90.f}) {
+        World t{{kFloor, {{half,-3000,0},{half+40,3000,400}}, {{-half-40,-3000,0},{-half,3000,400}}, {{-half,-3000,230},{half,3000,260}}}};
+        CHECK(Cramped(Vec{0,60,90}, t));
+        auto c = Pick(kStyles, s, t, true, 0, 5);
+        if (!c.found) c = Pick(kTightStyles, s, t, true, 0, 5);
+        if (!c.found) c = Pick(kTightStyles, s, t, false, 0, 5);
+        std::printf("corridor %.0f: found=%d %s x=%.0f y=%.0f z=%.0f\n", half, c.found, c.name, c.shot.position.x, c.shot.position.y, c.shot.position.z);
+        if (c.found) CHECK(std::abs(c.shot.position.x) < half - 27 && c.shot.position.z < 203);
+        if (half > 100) CHECK(c.found);
+    }
+    CHECK(!Cramped(Vec{0,60,90}, open));
+    // Walled in on all sides: no camera at all.
+    World shut{{kFloor, {{40,-500,0},{80,600,400}}, {{-80,-500,0},{-40,600,400}}, {{-40,-90,0},{40,-50,400}}, {{-40,170,0},{40,210,400}}, {{-40,-50,140},{40,170,200}}}};
+    CHECK(!Pick(kStyles, s, shut, true, 0, 3).found);
+    CHECK(!Pick(kTightStyles, s, shut, false, 0, 3).found);
     std::puts("all shot tests passed");
 }

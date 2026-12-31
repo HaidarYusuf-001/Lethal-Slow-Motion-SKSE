@@ -6,6 +6,19 @@ This document records the changes from the initial source project, the Visual St
 
 ---
 
+# 0.14.0 — Wait for the blade; full-body camera
+
+- Removed: the killmove engine test and the learned ratio from 0.13.0. The test answered "kills" on 132 of 133 logged hits.
+- Fixed (0.13.0 bug): a damage-over-time tick was taken for the hit and ended slow motion before the swing landed.
+- Fixed: predictions from swing events ignored Freeflow's damage multipliers. The INI is re-read while playing; the HP threshold is ignored while those rules scale melee damage down.
+- Melee: waits for the blade in game time (`fMeleeContactWait`), not for Max wait. The attack state no longer ends it.
+- A target that dies of something else first: slow motion stays until the swing lands or would have landed. The same for arrows and spells in flight.
+- Camera: shot styles composed from actor bounds so both fighters are wholly in frame; static shots in cramped interiors; arrows and magic also from first person (switches to third person and back); flight shot optional, off.
+- Magic: wind, ambience, voices and music turned down further (`fMagicOthersQuiet`).
+- Shot picker tested on Linux; sources type-checked with Clang. Not compiled with MSVC, not tested in game.
+
+---
+
 # 0.13.0 — Killmove test for melee, camera that reads the room
 
 - Melee: kills are decided by `Actor::WouldAttackKill`, the test behind the killmove condition `ShouldAttackKill`. Right hand and two-handed attacks; left hand keeps the estimate.

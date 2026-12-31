@@ -178,6 +178,8 @@ namespace
                 SliderFloat("How quiet", c.quietStrength, 0.0f, 1.0f, "%.2f",
                     "How far the other sounds fade. 1.00 = silent, only the sounds in focus remain.");
             }
+            SliderFloat("Magic: quiet everything but the spell", c.magicOthersQuiet, 0.0f, 1.0f, "%.2f",
+                "Wind, ambience, voices and music during magic slow motion. 0 = off.");
             SliderFloat("Boost the sounds in focus", c.focusBoost, 0.0f, 2.0f, "%.2f",
                 "Extra volume during slow motion for what you should hear: blades for melee, the arrow and wind for ranged, the spell for magic. 0.50 = 50% louder.");
             Checkbox("Dark edges", c.darkEdges,
@@ -192,9 +194,11 @@ namespace
             Checkbox("Cinematic camera", c.cinematicCamera,
                 "A camera shot of the lethal blow during slow motion. Third person only. Your camera returns when slow motion ends.");
             if (c.cinematicCamera) {
-                Checkbox("Camera for third person melee", c.cameraMelee, "A side shot of the swing and where it lands.");
-                Checkbox("Camera for arrows and bolts", c.cameraRanged, "Follows the arrow, then waits at the target for the hit.");
-                Checkbox("Camera for magic", c.cameraMagic, "Follows the spell, then waits at the target for the hit.");
+                Checkbox("Camera for third person melee", c.cameraMelee, "Shows both fighters from a chosen angle.");
+                Checkbox("Camera for arrows and bolts", c.cameraRanged, "Frames the shooter and the victim, also from first person.");
+                Checkbox("Camera for magic", c.cameraMagic, "Frames the caster and the victim, also from first person.");
+                Checkbox("Ride behind arrows and spells", c.cameraFollow,
+                    "A close flight shot before the impact. It cannot show both fighters in full.");
                 SliderFloat("How often", c.cameraChance, 0.0f, 1.0f, "%.2f", "Share of slow motions that get a camera shot. 1.00 = every one.");
             }
             Checkbox("Letterbox", c.letterbox, "Black bars at the top and bottom during slow motion. Needs SKSE Menu Framework.");
@@ -223,10 +227,8 @@ namespace
         }
 
         if (Header("Kill prediction accuracy", "Adjust these if slow motion triggers on hits that do not kill, or misses hits that do.")) {
-            Checkbox("Melee: ask the game (killmove test)", c.engineKillCheck,
-                "Uses the same test the game uses to start killmoves. 'Damage needed' and the melee HP threshold are then not used for right hand and two-handed attacks. It counts weapon damage only.");
-            Checkbox("Melee: learn from real hits", c.learnFromHits,
-                "Measures what your hits really do and rejects predictions that have been running too high. Kept until you close the game.");
+            SliderFloat("Melee: longest wait for the blade", c.meleeContactWait, 1.0f, 6.0f, "%.1f game s",
+                "Counted in game time, so it suits every slow motion speed. A hit or the death ends the wait sooner. 'Max wait' is not used for melee swings.");
             Checkbox("Melee: slow down at unpredicted kills", c.slowOnMissedKill,
                 "If a swing kills without having been predicted, slow motion starts at that moment. Needs custom combat support.");
             Checkbox("Melee: make predicted hits kill", c.guaranteeKill,

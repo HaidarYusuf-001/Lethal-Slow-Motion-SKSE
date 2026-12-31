@@ -129,6 +129,13 @@ namespace Focus
         return keys;
     }
 
+    std::vector<std::uint64_t> Wind()
+    {
+        Keys keys;
+        AddWind(keys);
+        return keys;
+    }
+
     std::vector<std::uint64_t> Of(RE::Projectile* a_projectile)
     {
         Keys keys;

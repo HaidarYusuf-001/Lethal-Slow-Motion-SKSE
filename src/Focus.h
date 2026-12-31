@@ -16,5 +16,6 @@ namespace Focus
     // The player's equipped bow and ammo, or spells; plus weather wind for arrows.
     std::vector<std::uint64_t> Equipped(Settings::Category a_category);
     // The sounds of one projectile in flight, added when it starts slow motion.
+    std::vector<std::uint64_t> Wind();  // the current weather's wind sounds
     std::vector<std::uint64_t> Of(RE::Projectile* a_projectile);
 }

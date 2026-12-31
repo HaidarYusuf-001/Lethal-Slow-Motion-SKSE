@@ -83,10 +83,13 @@ namespace Settings
         bool  syncFreeflow{ true };         // Freeflow animations follow slow motion at once
 
         // Melee accuracy
-        bool  engineKillCheck{ true };   // use the engine's killmove test instead of margin / threshold
-        bool  learnFromHits{ true };     // lower the estimate when real hits fall short of it
+        float meleeContactWait{ 2.5f };  // longest wait for the blade, in game seconds
         bool  slowOnMissedKill{ true };  // start at the kill if the swing was not predicted
         bool  guaranteeKill{ false };    // finish a survivor of a predicted blow, like a killmove
+
+        // Camera and sound extras
+        bool  cameraFollow{ false };       // ride behind arrows and spells (cannot show full bodies)
+        float magicOthersQuiet{ 0.92f };   // magic: how much everything but the spell is turned down, 0 = off
 
         // Atmosphere during slow motion (edges off unless chosen)
         bool  worldQuiet{ true };

@@ -25,9 +25,12 @@ namespace Atmosphere
         std::atomic<float> bars{ 0.0f };         // letterbox, share of screen height
         std::vector<std::uint64_t> focus;        // files in focus, sorted; guarded by lock
         std::atomic_bool byFiles{ false };       // ranged/magic: focus = listed files only
+        std::vector<std::uint64_t> muted;        // magic: wind files, all but silenced; guarded by lock
+        std::atomic<float> mutedVolume{ 1.0f };
         std::atomic<int> heard{ 0 };             // focus sounds matched, for the log
         std::atomic<int> listed{ 0 };            // sounds described in the debug log this time
         bool wasSlow{ false };
+        bool magic{ false };                     // main thread: this slow motion is a spell's
         bool hidHud{ false };                    // main thread
 
         // Changing a sound category's volume does not reach sounds that are
@@ -40,6 +43,7 @@ namespace Atmosphere
             float own;  // what the game wants
             float set;  // what we wrote
             bool focused;
+            bool muted;
         };
         std::mutex lock;  // mostly the audio thread
         std::unordered_map<const RE::BSXAudio2GameSound*, Held> held;
@@ -98,12 +102,14 @@ namespace Atmosphere
             }
             if (voice && (it != held.end() || active)) {
                 const bool focused = it != held.end() ? it->second.focused : IsFocus(a_sound);
-                const float factor = focused ? boost : quiet;
+                const bool silenced = it != held.end() ? it->second.muted :
+                    !focused && std::binary_search(muted.begin(), muted.end(), Focus::Key(a_sound->resourceID));
+                const float factor = focused ? boost : silenced ? mutedVolume.load(std::memory_order_relaxed) : quiet;
                 if (it != held.end() || factor != 1.0f) {
                     float now = 1.0f;
                     voice->GetVolume(&now);
                     if (it == held.end()) {
-                        it = held.emplace(a_sound, Held{ voice, now, now, focused }).first;
+                        it = held.emplace(a_sound, Held{ voice, now, now, focused, silenced }).first;
                         if (focused) {
                             ++heard;
                         }
@@ -364,6 +370,10 @@ namespace Atmosphere
             focus.insert(focus.end(), equipped.begin(), equipped.end());
             std::sort(focus.begin(), focus.end());
             byFiles.store(files, std::memory_order_relaxed);
+            muted = a_category == Settings::Category::kMagic && cfg.magicOthersQuiet > 0.0f ?
+                Focus::Wind() : std::vector<std::uint64_t>{};
+            std::sort(muted.begin(), muted.end());
+            magic = a_category == Settings::Category::kMagic;
             heard = 0;
             listed = 0;
         } else if (!a_slow && wasSlow && cfg.debugLog && (cfg.worldQuiet || cfg.focusBoost > 0.0f)) {
@@ -375,7 +385,12 @@ namespace Atmosphere
         }
         wasSlow = a_slow;
 
-        volume.store(a_sounds && cfg.worldQuiet ? 1.0f - soft * cfg.quietStrength : 1.0f, std::memory_order_relaxed);
+        float cut = cfg.worldQuiet ? cfg.quietStrength : 0.0f;
+        if (magic) {
+            cut = std::max(cut, cfg.magicOthersQuiet);  // the spell is what should be heard
+        }
+        volume.store(a_sounds ? 1.0f - soft * cut : 1.0f, std::memory_order_relaxed);
+        mutedVolume.store(a_sounds ? 1.0f - soft * 0.99f : 1.0f, std::memory_order_relaxed);
         focusVolume.store(a_sounds ? 1.0f + soft * cfg.focusBoost : 1.0f, std::memory_order_relaxed);
         darkness.store(cfg.darkEdges ? soft * cfg.edgeStrength : 0.0f, std::memory_order_relaxed);
         bars.store(cfg.letterbox ? soft * cfg.letterboxSize : 0.0f, std::memory_order_relaxed);

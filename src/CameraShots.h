@@ -53,23 +53,6 @@ namespace Shots
         return forward * -std::cos(r) + right * std::sin(r);
     }
 
-    // Melee: framed on the space between the weapon and the point it will hit,
-    // a_angle degrees around from "behind the attacker".
-    inline Shot Melee(Vec a_player, Vec a_target, float a_angle)
-    {
-        const Vec axis = a_target - a_player;
-        const float apart = Length({ axis.x, axis.y, 0.0f });
-        const Vec focus = Lerp(a_player, a_target, 0.6f);
-        // Stand far enough back that both fighters stay well inside the frame:
-        // each sits `across` beside and `along` toward the camera from the focus.
-        const float r = a_angle * 0.01745329252f;
-        const float side = std::abs(std::sin(r)) / 0.445f;  // 0.445 = tan(24 degrees)
-        const float depth = std::cos(r);
-        const float distance = std::max({ std::clamp(apart * 0.9f + 150.0f, 200.0f, 340.0f),
-            apart * 0.6f * (side + depth), apart * 0.4f * (side - depth) });
-        return { focus + Around(axis, a_angle) * distance + Vec{ 0, 0, 8.0f }, focus, 58.0f };
-    }
-
     // First projectile shot: ride behind and beside it.
     inline Shot Follow(Vec a_projectile, Vec a_direction, int a_try)
     {
@@ -77,12 +60,6 @@ namespace Shots
         const Vec right = Unit(Cross(direction, { 0, 0, 1 }), { 1, 0, 0 });
         const float side = a_try == 0 ? 55.0f : -55.0f;
         return { a_projectile - direction * 130.0f + right * side + Vec{ 0, 0, 28.0f }, a_projectile + direction * 140.0f, 68.0f };
-    }
-
-    // Second shot: waiting at the victim, a_angle degrees around from the flight line.
-    inline Shot Impact(Vec a_target, Vec a_direction, float a_angle)
-    {
-        return { a_target + Around(a_direction, a_angle) * 230.0f + Vec{ 0, 0, 30.0f }, a_target, 55.0f };
     }
 
     // When to leave the follow shot: close enough that the hit is still to come.

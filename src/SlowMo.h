@@ -24,9 +24,12 @@ namespace SlowMo
     // false = not started (already active, or the chance roll failed).
     bool Start(Settings::Category a_category, RE::Actor* a_target, float a_predicted, float a_health,
         std::uintptr_t a_projectileToken = 0, float a_estimatedImpactGameSeconds = 0.0f,
-        float a_minWaitSeconds = 0.0f);
-    // The swing this slow motion waits for is over: stop soon unless the target dies.
-    void EndSwing();
+        float a_minWaitSeconds = 0.0f, bool a_awaitBlow = false);
+    // The player's blow (or weapon hit) reached the running target.
+    void Contact();
+    // End after this many game seconds (only shortens) / no sooner than this.
+    void EndWithin(float a_gameSeconds);
+    void HoldFor(float a_gameSeconds);
     // true if this target recently failed the chance roll.
     bool WasRejected(RE::Actor* a_target);
     bool IsTrackingProjectile(std::uintptr_t a_projectileToken);
