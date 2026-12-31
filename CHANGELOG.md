@@ -6,6 +6,12 @@ This document records the changes from the initial source project, the Visual St
 
 ---
 
+# 0.16.1 — Free angles for arrow and spell hits
+
+- Fixed: the impact shot of arrows and spells was held to melee's rule of both fighters in full. It now frames the victim alone from eight angles, whole or closer. Only third person melee keeps both.
+
+---
+
 # 0.16.0 — Every Freeflow multiplier, DOT deaths, one shot
 
 - Fixed: melee predictions were not scaled by Freeflow in first person, or in third person with no stamina left.

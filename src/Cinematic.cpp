@@ -214,8 +214,20 @@ namespace Cinematic
             const bool cramped = Cramped(a_target);
             const auto seed = static_cast<std::uint32_t>(rng());
 
-            auto choice = Shots::Pick(Shots::kStyles, scene, World, Shots::Framing::kFull, Bars(), seed, state.last);
+            // Melee keeps both fighters in full. The hit of an arrow or spell is
+            // free: the victim alone, whole or closer.
             auto framing = Shots::Framing::kFull;
+            Shots::Choice choice;
+            if (a_both) {
+                choice = Shots::Pick(Shots::kStyles, scene, World, framing, Bars(), seed, state.last);
+            } else {
+                framing = (seed >> 3) % 2 ? Shots::Framing::kUpper : Shots::Framing::kFull;
+                choice = Shots::Pick(Shots::kImpactStyles, scene, World, framing, Bars(), seed, state.last);
+                if (!choice.found) {
+                    framing = Shots::Framing::kUpper;
+                    choice = Shots::Pick(Shots::kImpactStyles, scene, World, framing, Bars(), seed, state.last);
+                }
+            }
             bool still = cramped;
             // A crowd that does not fit: frame the two that matter.
             if (!choice.found && !scene.group.empty()) {
@@ -292,10 +304,9 @@ namespace Cinematic
             }
         }
 
-        // Both fighters if the frame can hold them, else the victim alone.
         bool StartImpact(RE::Actor* a_target)
         {
-            if (!Choose(a_target, true) && !Choose(a_target, false)) {
+            if (!Choose(a_target, false)) {
                 return false;
             }
             state.stage = Stage::kImpact;

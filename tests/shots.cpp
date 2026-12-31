@@ -94,5 +94,16 @@ int main() {
     auto wide = Pick(kStyles, g, open, Framing::kFull, 0.22f, 4);
     CHECK(wide.found);
     for (const auto& e : g.group) { std::vector<Vec> p; Corners(e, 0, 1, p); for (auto v : p) CHECK(Inside(wide.shot, v, 0.22f)); }
+    // Arrow or spell hit: victim alone from any angle, however far the shooter.
+    Scene far; far.player = Human(0); far.target = Human(2000); far.needPlayer = false;
+    std::string names_seen; int kinds = 0;
+    for (std::uint32_t i = 1; i <= 40; ++i) {
+        auto c = Pick(kImpactStyles, far, open, i % 2 ? Framing::kFull : Framing::kUpper, 0.22f, i * 2654435761u);
+        CHECK(c.found);
+        CHECK(Length(c.shot.position - far.target.feet) < 800);  // on the victim, not out to the shooter
+        if (names_seen.find(std::string("|") + c.name + "|") == std::string::npos) { names_seen += std::string("|") + c.name + "|"; ++kinds; }
+    }
+    std::printf("%d impact styles in 40 hits\n", kinds);
+    CHECK(kinds >= 4);
     std::puts("all shot tests passed");
 }

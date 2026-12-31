@@ -54,6 +54,18 @@ namespace Shots
         { "over shoulder", 18, 14, 60, 1.05f, 0.7f },
         { "behind the victim", 160, 16, 55, 1.1f, 0.5f },
     } };
+    // The hit of an arrow or spell: any angle on the victim, the shooter need
+    // not be in it. Azimuth 0 looks from the shooter's side, 180 back at him.
+    inline constexpr std::array<Style, 8> kImpactStyles{ {
+        { "impact side", 90, 2, 48, 1.05f, 0.9f },
+        { "impact face", 165, 4, 55, 1.05f, 0.9f },
+        { "impact three-quarter", 135, 8, 55, 1.05f, 0.9f },
+        { "impact low", 115, -16, 68, 1.0f, 1.0f },
+        { "impact low side", 70, -12, 65, 1.0f, 0.8f },
+        { "impact high", 55, 34, 55, 1.1f, 0.7f },
+        { "impact over shooter", 15, 8, 40, 1.05f, 0.7f },
+        { "impact wide", 105, 14, 50, 1.6f, 0.4f },
+    } };
     // Near the line of the fight: the free direction in a tunnel or corridor.
     inline constexpr std::array<Style, 5> kTightStyles{ {
         { "corridor back", 14, 10, 68, 1.0f, 0.9f },
@@ -183,7 +195,7 @@ namespace Shots
         }
         const Vec   focus = Lerp(lo, hi, 0.5f);
         const float floor = std::min(a_scene.target.feet.z, a_scene.needPlayer ? a_scene.player.feet.z : a_scene.target.feet.z);
-        const Vec   axis = a_scene.needPlayer ? a_scene.target.feet - a_scene.player.feet : Vec{ 0, 1, 0 };
+        const Vec   axis = a_scene.target.feet - a_scene.player.feet;  // also when only the victim is framed
         const Vec   flat = Around(Length({ axis.x, axis.y, 0 }) > 1.0f ? axis : Vec{ 0, 1, 0 }, a_style.azimuth * a_mirror);
         const Frame frame = FrameOf(a_style.fov, a_bars);
 

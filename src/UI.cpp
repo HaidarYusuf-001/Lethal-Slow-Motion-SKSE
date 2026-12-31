@@ -195,10 +195,10 @@ namespace
                 "A camera shot of the lethal blow during slow motion. Third person only. Your camera returns when slow motion ends.");
             if (c.cinematicCamera) {
                 Checkbox("Camera for third person melee", c.cameraMelee, "Shows both fighters from a chosen angle.");
-                Checkbox("Camera for arrows and bolts", c.cameraRanged, "Frames the shooter and the victim, also from first person.");
-                Checkbox("Camera for magic", c.cameraMagic, "Frames the caster and the victim, also from first person.");
+                Checkbox("Camera for arrows and bolts", c.cameraRanged, "Cinematic angles on the victim, also from first person.");
+                Checkbox("Camera for magic", c.cameraMagic, "Cinematic angles on the victim, also from first person.");
                 Checkbox("Ride behind arrows and spells", c.cameraFollow,
-                    "A close flight shot before the impact. It cannot show both fighters in full.");
+                    "A close flight shot before the impact.");
                 SliderFloat("Melee close-ups", c.cameraCloseUps, 0.0f, 1.0f, "%.2f",
                     "Share of melee shots that go close on the weapon and the hit, upper body only. 0 = always full bodies.");
                 SliderFloat("How often", c.cameraChance, 0.0f, 1.0f, "%.2f", "Share of slow motions that get a camera shot. 1.00 = every one.");
