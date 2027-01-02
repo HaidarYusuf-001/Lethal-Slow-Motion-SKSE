@@ -165,6 +165,13 @@ namespace
         }
 
         if (Header("General", "Limits shared by all kinds of attack.")) {
+            Checkbox("Only the last enemy", c.onlyLastEnemy,
+                "Slow motion only when no other enemy is still fighting you nearby. Enemies who have not noticed you do not count.");
+            Checkbox("Slow motion during killmoves", c.slowOnKillmove,
+                "Slows your own killmoves. The camera stays with the game's killmove camera.");
+            if (c.slowOnKillmove) {
+                SliderFloat("Killmove speed", c.killmoveSpeed, 0.1f, 1.0f, "%.2fx", "Game speed while a killmove plays.");
+            }
             SliderFloat("Cooldown between slow motions (s)", c.cooldown, 0.0f, 15.0f, "%.2fs",
                 "After slow motion ends, it cannot start again for this many real seconds. 0 = no cooldown.");
             SliderFloat("Longest slow motion for shots (s)", c.maxProjectileSlowMo, 1.0f, 30.0f, "%.1fs",
@@ -228,6 +235,8 @@ namespace
                     "Their flight is short, so a low value here keeps them from feeling fast.");
                 SliderFloat("Ease in (s)", c.dynamicRampIn, 0.0f, 1.0f, "%.2fs", "From normal speed to the start speed.");
                 SliderFloat("Ease out (s)", c.dynamicRampOut, 0.0f, 1.5f, "%.2fs", "Back to normal speed at the end.");
+                SliderFloat("Time to reach the slowest (s)", c.dynamicApproach, 0.1f, 3.0f, "%.2fs",
+                    "Real seconds from the start speed to the attack type's speed. The start speed must be above that speed to see a curve.");
                 SliderFloat("Curve", c.dynamicCurve, 0.5f, 4.0f, "%.1f", "1 = slows evenly. Higher = stays faster and drops just before the hit.");
             }
         }
@@ -250,6 +259,10 @@ namespace
         if (Header("Kill prediction accuracy", "Adjust these if slow motion triggers on hits that do not kill, or misses hits that do.")) {
             SliderFloat("Melee: longest wait for the blade", c.meleeContactWait, 1.0f, 6.0f, "%.1f game s",
                 "Counted in game time, so it suits every slow motion speed. A hit or the death ends the wait sooner. 'Max wait' is not used for melee swings.");
+            SliderFloat("Melee: never longer than", c.longestMelee, 2.0f, 15.0f, "%.1fs",
+                "Real seconds. A safety limit so a swing's slow motion cannot get stuck.");
+            Checkbox("Melee: learn on-hit damage", c.learnOnHitDamage,
+                "Measures the extra damage your weapon hits deal through spells (perks, damage mods) and counts it after a few hits.");
             Checkbox("Melee: slow down at unpredicted kills", c.slowOnMissedKill,
                 "If a swing kills without having been predicted, slow motion starts at that moment. Needs custom combat support.");
             Checkbox("Melee: make predicted hits kill", c.guaranteeKill,

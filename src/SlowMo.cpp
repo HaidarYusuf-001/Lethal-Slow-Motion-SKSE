@@ -24,6 +24,10 @@ namespace SlowMo
             float             slow{ 1.0f };        // the profile's speed: the slowest point
             bool              dynamic{ false };
             float             gameElapsed{ 0.0f };
+            float             hitAt{ -1.0f };      // real seconds from start to the hit
+            float             reached{ 1.0f };     // slowest speed the curve got to
+            bool              taken{ false };      // another plugin changed the speed
+            bool              killmove{ false };   // runs as long as the killmove does
             float             expected{ 0.0f };    // game seconds until the blow or impact
             bool              releasing{ false };  // easing back to normal speed
             float             releaseFrom{ 1.0f };
@@ -67,6 +71,32 @@ namespace SlowMo
 
         bool Near(float a, float b) { return std::abs(a - b) < 0.01f; }
 
+        // No other enemy is still fighting the player nearby.
+        bool LastEnemy(RE::Actor* a_victim)
+        {
+            auto* player = RE::PlayerCharacter::GetSingleton();
+            auto* lists = RE::ProcessLists::GetSingleton();
+            if (!player || !lists) {
+                return true;
+            }
+            for (auto& handle : lists->highActorHandles) {
+                const auto ptr = handle.get();
+                auto* actor = ptr.get();
+                if (!actor || actor == player || actor == a_victim || actor->IsDead() || !actor->Is3DLoaded() ||
+                    actor->IsPlayerTeammate() || !actor->IsHostileToActor(player) || !actor->IsInCombat()) {
+                    continue;
+                }
+                // An essential enemy on its knees is not in the fight.
+                if (actor->IsEssential() && actor->AsActorState()->IsBleedingOut()) {
+                    continue;
+                }
+                if (player->GetPosition().GetDistance(actor->GetPosition()) < 5000.0f) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
         bool InSequence(RE::Actor* a_target)
         {
             return Settings::current.skipSequences &&
@@ -83,10 +113,18 @@ namespace SlowMo
         // Changes the running speed, unless another plugin has taken it over.
         void Drive(float a_speed)
         {
-            if (std::abs(a_speed - state.applied) < 0.001f ||
-                !Near(RE::BSTimer::QGlobalTimeMultiplier(), state.applied)) {
+            if (std::abs(a_speed - state.applied) < 0.001f) {
                 return;
             }
+            if (!Near(RE::BSTimer::QGlobalTimeMultiplier(), state.applied)) {
+                if (!state.taken && Settings::current.debugLog) {
+                    logger::info("[Speed] game speed is {:.2f}, expected {:.2f}: something else controls it, curve stopped",
+                        RE::BSTimer::QGlobalTimeMultiplier(), state.applied);
+                }
+                state.taken = true;
+                return;
+            }
+            state.reached = std::min(state.reached, a_speed);
             state.applied = a_speed;
             FreeflowSync::Apply(a_speed);
             SetTime(a_speed);
@@ -105,6 +143,9 @@ namespace SlowMo
                 echoUntil = Clock::now() + Seconds(5.0f);
             }
             FreeflowSync::Release();
+            if (state.dynamic && Settings::current.debugLog) {
+                logger::info("[Speed] slowest reached {:.2f}", state.reached);
+            }
             state.active = false;
             state.projectileToken = 0;
             state.target = {};
@@ -125,7 +166,7 @@ namespace SlowMo
     {
         const std::scoped_lock guard(lock);
         return { state.active, state.category, state.target, state.projectile, state.serial, state.applied,
-            state.projectileImpactSeen, state.killSeen };
+            state.projectileImpactSeen, state.killSeen, state.killmove };
     }
 
     void SetProjectile(std::uintptr_t a_projectileToken, RE::ObjectRefHandle a_projectile)
@@ -163,6 +204,10 @@ namespace SlowMo
         if (state.active || !a_target || InSequence(a_target)) {
             return false;
         }
+        if (cfg.onlyLastEnemy && !LastEnemy(a_target)) {
+            return false;
+        }
+        state.killmove = false;
 
         std::uniform_real_distribution<float> roll(0.0f, 1.0f);
         if (profile.chance < 1.0f && roll(rng) >= profile.chance) {
@@ -183,6 +228,9 @@ namespace SlowMo
         // With the curve the game still runs at 1.0 here; Update eases it in.
         state.applied = state.dynamic ? 1.0f : state.slow;
         state.gameElapsed = 0.0f;
+        state.hitAt = -1.0f;
+        state.reached = 1.0f;
+        state.taken = false;
         state.releasing = false;
         state.tail = profile.tail;
         state.projectileToken = a_projectileToken;
@@ -210,6 +258,13 @@ namespace SlowMo
             std::min(cfg.meleeContactWait / std::max(profile.timeMultiplier, 0.05f), 25.0f) :
             std::max(waitSeconds, a_minWaitSeconds);
         state.endAt = state.startedAt + Seconds(wait);
+        if (state.dynamic && cfg.debugLog) {
+            const float start = a_category == Settings::Category::kRanged || a_category == Settings::Category::kMagic ?
+                cfg.dynamicStartSpeedRanged : cfg.dynamicStartSpeed;
+            logger::info("[Speed] curve from {:.2f} to {:.2f} over at least {:.2f}s{}", std::max(start, state.slow), state.slow,
+                cfg.dynamicApproach,
+                start <= state.slow ? " (flat: the start speed is not above this attack type's speed)" : "");
+        }
         state.stepped = state.startedAt;
         // A kill that already happened has nothing to approach.
         state.expected = a_awaitBlow ? blowTime : a_projectileToken != 0 ? a_estimatedImpactGameSeconds : 0.0f;
@@ -223,6 +278,61 @@ namespace SlowMo
                 CategoryName(a_category), a_target->GetFormID(), a_predicted, a_health, a_estimatedImpactGameSeconds, wait);
         }
         return true;
+    }
+
+    bool StartKillmove(Settings::Category a_category, RE::Actor* a_victim)
+    {
+        const std::scoped_lock guard(lock);
+        auto& cfg = Settings::current;
+        if (!a_victim) {
+            return false;
+        }
+        const auto now = Clock::now();
+        if (!state.active) {
+            // The game's kill camera may run its own speed; leave that alone.
+            if (!Near(RE::BSTimer::QGlobalTimeMultiplier(), 1.0f) || (cfg.onlyLastEnemy && !LastEnemy(a_victim))) {
+                return false;
+            }
+            state.active = true;
+            ++state.serial;
+            state.applied = 1.0f;
+            state.startedAt = state.stepped = now;
+            state.gameElapsed = 0.0f;
+            state.reached = 1.0f;
+            state.taken = false;
+        }
+        state.category = a_category;
+        state.target = a_victim->GetHandle();
+        state.killmove = true;
+        state.releasing = false;
+        state.awaitBlow = false;
+        state.killSeen = false;
+        state.contact = false;
+        state.deadSeen = false;
+        state.projectile = {};
+        state.projectileToken = 0;
+        state.projectileImpactSeen = false;
+        state.slow = cfg.killmoveSpeed;
+        state.dynamic = cfg.dynamicSpeed;
+        state.hitAt = -1.0f;
+        state.expected = 0.0f;
+        state.tail = cfg.For(a_category).tail;
+        state.endAt = now + Seconds(15.0f);  // a safety limit only
+        if (!state.dynamic) {
+            Drive(state.slow);
+        }
+        if (cfg.debugLog) {
+            logger::info("[Killmove] slow motion {:.2f} target={:08X}", state.slow, a_victim->GetFormID());
+        }
+        return true;
+    }
+
+    void EndKillmove()
+    {
+        const std::scoped_lock guard(lock);
+        if (state.active && state.killmove) {
+            state.endAt = Clock::now() + Seconds(state.tail);
+        }
     }
 
     void Contact()
@@ -244,10 +354,22 @@ namespace SlowMo
         }
     }
 
+    void Retarget(RE::Actor* a_victim)
+    {
+        const std::scoped_lock guard(lock);
+        if (!state.active || !a_victim || state.killSeen || state.releasing) {
+            return;
+        }
+        state.target = a_victim->GetHandle();
+        state.contact = true;
+        state.killSeen = true;
+        state.endAt = Clock::now() + Seconds(state.tail);
+    }
+
     void EndWithin(float a_gameSeconds)
     {
         const std::scoped_lock guard(lock);
-        if (state.active && !state.killSeen) {
+        if (state.active && !state.killSeen && !state.killmove) {
             state.endAt = std::min(state.endAt, Clock::now() + Seconds(a_gameSeconds / std::max(state.slow, 0.05f)));
         }
     }
@@ -307,7 +429,7 @@ namespace SlowMo
         }
 
         // A killmove or execution started: give the time back to it.
-        if (InSequence(state.target.get().get())) {
+        if (!state.killmove && InSequence(state.target.get().get())) {
             StopLocked("killmove/execution started");
             return;
         }
@@ -327,13 +449,17 @@ namespace SlowMo
         if (state.dynamic) {
             const auto& cfg = Settings::current;
             const bool hit = state.contact || state.projectileImpactSeen || state.killSeen;
-            const float progress = hit || state.expected <= 0.0f ? 1.0f : state.gameElapsed / state.expected;
             const float real = std::chrono::duration<float>(now - state.startedAt).count();
-            const float target = SpeedCurve::Target(
-                { state.slow,
-                    state.category == Settings::Category::kRanged || state.category == Settings::Category::kMagic ?
-                        cfg.dynamicStartSpeedRanged : cfg.dynamicStartSpeed,
-                    cfg.dynamicRampIn, cfg.dynamicCurve }, real, progress);
+            if (hit && state.hitAt < 0.0f) {
+                state.hitAt = real;
+            }
+            const float start = state.category == Settings::Category::kRanged ||
+                    state.category == Settings::Category::kMagic ?
+                cfg.dynamicStartSpeedRanged : cfg.dynamicStartSpeed;
+            const SpeedCurve::Shape shape{ state.slow, start, cfg.dynamicRampIn, cfg.dynamicApproach, cfg.dynamicCurve };
+            const float estimate = state.expected / std::max((std::max(start, state.slow) + state.slow) * 0.5f, 0.05f);
+            const float target = SpeedCurve::Target(shape, real,
+                SpeedCurve::Progress(shape, real, estimate, state.hitAt));
             // The ease-in is followed exactly; after it, changes are rate limited.
             Drive(real < cfg.dynamicRampIn ? target : SpeedCurve::Approach(state.applied, target, delta));
         }
@@ -341,7 +467,7 @@ namespace SlowMo
         if (Near(RE::BSTimer::QGlobalTimeMultiplier(), state.applied)) {
             FreeflowSync::Apply(state.applied);
         }
-        if (!state.killSeen) {
+        if (!state.killSeen && !state.killmove) {
             const auto target = state.target.get();
             if (!target || target->IsDead()) {
                 if (state.awaitBlow && !state.contact) {
@@ -365,10 +491,15 @@ namespace SlowMo
             }
         }
 
+        // Never stuck: a swing's slow motion has a hard limit in real time.
+        if (state.awaitBlow) {
+            state.endAt = std::min(state.endAt, state.startedAt + Seconds(Settings::current.longestMelee));
+        }
         // Never a flash: whatever ends it, it lasts long enough to be seen.
         constexpr float kShortest = 1.2f;  // real seconds
         if (now >= state.endAt && now - state.startedAt >= Seconds(kShortest)) {
-            const char* reason = state.deadSeen && !state.killSeen ? "target died, no blow seen" :
+            const char* reason = state.killmove ? "killmove over" :
+                state.deadSeen && !state.killSeen ? "target died, no blow seen" :
                 state.killSeen             ? "HIT, target died" :
                 state.projectileImpactSeen ? "PROJECTILE IMPACT, target still alive" :
                                              "MISS/TIMEOUT, target still alive";

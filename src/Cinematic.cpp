@@ -28,6 +28,7 @@ namespace Cinematic
             bool              both{ true };    // the shot frames the player as well
             bool              forced{ false }; // we left first person for this shot
             const char*       name{ "" };
+            bool              charge{ false };  // filming a run-in: the camera pushes in
             Shots::Framing    framing{ Shots::Framing::kFull };
             const char*       last{ "" };      // style of the previous shot
             std::uint32_t     lost{ 0 };     // slow motion whose camera loss was logged
@@ -166,6 +167,7 @@ namespace Cinematic
             state.shot = a_choice.shot;
             state.name = a_choice.name;
             state.framing = a_framing;
+            state.charge = false;
             state.still = a_still;
             state.both = a_both;
             if (Settings::current.debugLog) {
@@ -175,6 +177,12 @@ namespace Cinematic
 
         // The fighters are within weapon reach of each other.
         constexpr float kWithinReach = 110.0f;
+
+        bool Indoors()
+        {
+            const auto* cell = RE::PlayerCharacter::GetSingleton()->GetParentCell();
+            return cell && cell->IsInteriorCell();
+        }
 
         bool Cramped(RE::Actor* a_target)
         {
@@ -191,7 +199,8 @@ namespace Cinematic
         {
             auto scene = SceneOf(a_target, true);
             const float gap = Shots::Gap(scene);
-            if (!scene.group.empty() || gap > 150.0f) {
+            // Indoors a close-up hides the movement; leave the room to see it.
+            if (Indoors() || !scene.group.empty() || gap > 150.0f) {
                 return false;
             }
             if (gap > 40.0f) {
@@ -218,10 +227,17 @@ namespace Cinematic
             // free: the victim alone, whole or closer.
             auto framing = Shots::Framing::kFull;
             Shots::Choice choice;
+            bool charge = false;
             if (a_both) {
-                choice = Shots::Pick(Shots::kStyles, scene, World, framing, Bars(), seed, state.last);
+                if (Shots::Gap(scene) > 170.0f) {
+                    choice = Shots::Pick(Shots::kChargeStyles, scene, World, framing, Bars(), seed, state.last);
+                    charge = choice.found;
+                }
+                if (!choice.found) {
+                    choice = Shots::Pick(Shots::kStyles, scene, World, framing, Bars(), seed, state.last);
+                }
             } else {
-                framing = (seed >> 3) % 2 ? Shots::Framing::kUpper : Shots::Framing::kFull;
+                framing = !Indoors() && (seed >> 3) % 2 ? Shots::Framing::kUpper : Shots::Framing::kFull;
                 choice = Shots::Pick(Shots::kImpactStyles, scene, World, framing, Bars(), seed, state.last);
                 if (!choice.found) {
                     framing = Shots::Framing::kUpper;
@@ -262,6 +278,7 @@ namespace Cinematic
                 return false;
             }
             Take(choice, framing, still, a_both);
+            state.charge = charge;
             return true;
         }
 
@@ -455,6 +472,27 @@ namespace Cinematic
                 out = out || !Shots::Inside(state.shot, p, Bars());
             }
             state.shot.focus = Shots::Lerp(state.shot.focus, sum * (1.0f / points.size()), std::min(delta * 3.0f, 1.0f));
+            // A run-in ends with the fighters together: push in with them.
+            if (state.charge && !out) {
+                const Vec from = Shots::Unit(state.shot.position - state.shot.focus);
+                const float now_far = Shots::Length(state.shot.position - state.shot.focus);
+                const auto frame = Shots::FrameOf(state.shot.fov, Bars());
+                const auto view = Shots::LookAt(state.shot.position, state.shot.focus);
+                float need = 240.0f;
+                for (const Vec p : points) {
+                    const Vec d = p - state.shot.focus;
+                    const float depth = Shots::Dot(d, view.forward);
+                    need = std::max({ need, std::abs(Shots::Dot(d, view.right)) / frame.h - depth,
+                        std::abs(Shots::Dot(d, view.up)) / frame.v - depth });
+                }
+                if (need * 1.1f < now_far) {
+                    const float next = now_far + (need * 1.1f - now_far) * std::min(delta * 2.5f, 1.0f);
+                    const Vec closer = state.shot.focus + from * next;
+                    if (World(state.shot.focus, closer) >= 1.0f && World(closer, closer - Vec{ 0, 0, 24.0f }) >= 1.0f) {
+                        state.shot.position = closer;
+                    }
+                }
+            }
             // A close-up stays close: it follows but never backs away.
             if (out && !closeUp) {
                 const Vec back = state.shot.position + Shots::Unit(state.shot.position - state.shot.focus) * (delta * 260.0f);

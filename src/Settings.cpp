@@ -163,6 +163,12 @@ namespace Settings
             else if (key == "bDynamicSpeed") c.dynamicSpeed = v != 0.0f;
             else if (key == "fDynamicStartSpeed") c.dynamicStartSpeed = std::clamp(v, 0.1f, 1.0f);
             else if (key == "fDynamicStartSpeedRanged") c.dynamicStartSpeedRanged = std::clamp(v, 0.05f, 1.0f);
+            else if (key == "bSlowMoOnKillmove") c.slowOnKillmove = v != 0.0f;
+            else if (key == "fKillmoveSpeed") c.killmoveSpeed = std::clamp(v, 0.1f, 1.0f);
+            else if (key == "bOnlyLastEnemy") c.onlyLastEnemy = v != 0.0f;
+            else if (key == "fDynamicApproach") c.dynamicApproach = std::clamp(v, 0.1f, 3.0f);
+            else if (key == "fLongestMeleeSlowMo") c.longestMelee = std::clamp(v, 2.0f, 15.0f);
+            else if (key == "bLearnOnHitDamage") c.learnOnHitDamage = v != 0.0f;
             else if (key == "fDynamicRampIn") c.dynamicRampIn = std::clamp(v, 0.0f, 1.0f);
             else if (key == "fDynamicRampOut") c.dynamicRampOut = std::clamp(v, 0.0f, 1.5f);
             else if (key == "fDynamicCurve") c.dynamicCurve = std::clamp(v, 0.5f, 4.0f);
@@ -288,6 +294,12 @@ namespace Settings
                  << "bDynamicSpeed=" << c.dynamicSpeed << '\n'
                  << "fDynamicStartSpeed=" << c.dynamicStartSpeed << '\n'
                  << "fDynamicStartSpeedRanged=" << c.dynamicStartSpeedRanged << '\n'
+                 << "bSlowMoOnKillmove=" << c.slowOnKillmove << '\n'
+                 << "fKillmoveSpeed=" << c.killmoveSpeed << '\n'
+                 << "bOnlyLastEnemy=" << c.onlyLastEnemy << '\n'
+                 << "fDynamicApproach=" << c.dynamicApproach << '\n'
+                 << "fLongestMeleeSlowMo=" << c.longestMelee << '\n'
+                 << "bLearnOnHitDamage=" << c.learnOnHitDamage << '\n'
                  << "fDynamicRampIn=" << c.dynamicRampIn << '\n'
                  << "fDynamicRampOut=" << c.dynamicRampOut << '\n'
                  << "fDynamicCurve=" << c.dynamicCurve << '\n'

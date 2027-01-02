@@ -66,9 +66,17 @@ namespace Shots
         { "impact over shooter", 15, 8, 40, 1.05f, 0.7f },
         { "impact wide", 105, 14, 50, 1.6f, 0.4f },
     } };
+    // A sprint or a long lunge: seen from the side, so the run-in can be read.
+    inline constexpr std::array<Style, 4> kChargeStyles{ {
+        { "charge side", 90, 3, 52, 1.08f, 1.0f },
+        { "charge low", 78, -10, 64, 1.05f, 1.0f },
+        { "charge front quarter", 122, -3, 55, 1.08f, 0.9f },
+        { "charge high", 95, 20, 52, 1.12f, 0.6f },
+    } };
     // Near the line of the fight: the free direction in a tunnel or corridor.
-    inline constexpr std::array<Style, 5> kTightStyles{ {
+    inline constexpr std::array<Style, 6> kTightStyles{ {
         { "corridor back", 14, 10, 68, 1.0f, 0.9f },
+        { "corridor overhead", 22, 36, 70, 1.15f, 0.8f },
         { "corridor front", 166, 10, 68, 1.0f, 0.7f },
         { "close three-quarter", 35, 6, 70, 1.0f, 0.8f },
         { "close high", 30, 26, 70, 1.0f, 0.6f },
@@ -205,7 +213,7 @@ namespace Shots
         for (int pass = 0; pass < 3; ++pass) {
             toCamera = flat * std::cos(elevation) + Vec{ 0, 0, std::sin(elevation) };
             const Basis view = LookAt(focus + toCamera * 100.0f, focus);
-            distance = a_framing == Framing::kFull ? 190.0f : a_framing == Framing::kUpper ? 150.0f : 95.0f;
+            distance = a_framing == Framing::kFull ? 230.0f : a_framing == Framing::kUpper ? 210.0f : 95.0f;
             for (const Vec p : points) {
                 const Vec   d = p - focus;
                 const float depth = Dot(d, view.forward);

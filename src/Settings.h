@@ -94,6 +94,15 @@ namespace Settings
         float dynamicRampIn{ 0.15f };   // real seconds from normal speed
         float dynamicRampOut{ 0.35f };  // real seconds back to normal speed
         float dynamicCurve{ 1.5f };     // above 1: stays faster longer
+        float dynamicApproach{ 0.8f };  // least real seconds to get to the slowest speed
+
+        float longestMelee{ 6.0f };        // real seconds; a melee slow motion never lasts longer
+        bool  learnOnHitDamage{ true };    // count extra damage that spells add on impact
+
+        // Optional
+        bool  slowOnKillmove{ false };  // slow motion while your killmove plays
+        float killmoveSpeed{ 0.4f };
+        bool  onlyLastEnemy{ false };   // only the kill that ends the fight
 
         // Close-ups and first person melee
         float cameraCloseUps{ 0.5f };          // share of melee shots that end close on the blow

@@ -6,6 +6,26 @@ This document records the changes from the initial source project, the Visual St
 
 ---
 
+# 0.18.0 — Killmoves and last enemy (both optional, off)
+
+- `bSlowMoOnKillmove`: slow motion while the player's killmove plays, at `fKillmoveSpeed`. The game's killmove camera is left in charge.
+- `bOnlyLastEnemy`: slow motion only when no other hostile actor in combat is within range. Applies to melee, arrows, magic and killmoves.
+- Sources type-checked with Clang. Not compiled with MSVC, not tested in game.
+
+---
+
+# 0.17.0 — On-hit damage, misses, speed curve, charges
+
+- Melee: damage that spells add on impact is measured from hits and counted (`bLearnOnHitDamage`). The log showed 300 to 1300 extra per hit, not counted before.
+- Fixed: a dodge or block (no damage) was taken for Freeflow's finisher and held slow motion for up to 11 s.
+- Melee: ends after a swing that did not reach the target; `fLongestMeleeSlowMo` is a hard limit; a swing that kills another enemy counts as the kill.
+- Fixed: the changing speed curve was tied to the time left before the hit, often none. It now takes at least `fDynamicApproach` real seconds, and logs `[Speed]` lines.
+- Sprint attacks: longer prediction reach; side shots that push in with the run.
+- Camera: less tight framing; no close-ups or knee-up impact shots indoors.
+- Shot picker, speed curve and bonus estimate tested on Linux; sources type-checked with Clang. Not compiled with MSVC, not tested in game.
+
+---
+
 # 0.16.1 — Free angles for arrow and spell hits
 
 - Fixed: the impact shot of arrows and spells was held to melee's rule of both fighters in full. It now frames the victim alone from eight angles, whole or closer. Only third person melee keeps both.
